@@ -1,0 +1,5 @@
+# Archivos generados al compilar (se rehacen con g++ o MSVC, no se suben al repo)
+detector
+detector.exe
+*.o
+*.obj

@@ -1,0 +1,32 @@
+{
+    // IntelliSense para el codigo de la Raspberry (C++17 + OpenCV 4.6 de WSL Ubuntu,
+    // la misma version que Raspberry Pi OS Bookworm). El ESP32 lo configura PlatformIO aparte.
+    "configurations": [
+        {
+            // VS Code abierto en Windows. IntelliSense no lee rutas de WSL (\\wsl.localhost\...),
+            // asi que usa los headers del OpenCV para Windows (4.14; la API que usamos es la misma
+            // que en la 4.6 de la Pi). Para compilar se usa WSL igual.
+            "name": "Win32",
+            "includePath": [
+                "${workspaceFolder}/Raspberry/**",
+                "${env:USERPROFILE}/opencv/build/include"
+            ],
+            "cppStandard": "c++17",
+            "cStandard": "c11",
+            "intelliSenseMode": "windows-msvc-x64"
+        },
+        {
+            // VS Code abierto dentro de WSL (Remote - WSL)
+            "name": "Linux",
+            "compilerPath": "/usr/bin/g++",
+            "includePath": [
+                "${workspaceFolder}/Raspberry/**",
+                "/usr/include/opencv4"
+            ],
+            "cppStandard": "c++17",
+            "cStandard": "c11",
+            "intelliSenseMode": "linux-gcc-x64"
+        }
+    ],
+    "version": 4
+}
