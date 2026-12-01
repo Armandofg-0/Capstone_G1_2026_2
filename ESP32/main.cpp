@@ -9,8 +9,10 @@ namespace {// Para agrupar los nombres y variables del archivo.
 // Referencia de prueba:
 // (HAY QUE CAMBIAR ACÁ PARA PROBAR DIFERENTES REFERENCIAS).
 // En este caso: posicion = posición_inicial + amplitud * sen (2pi * frecuencia)
-const double amplitud[2] = {0.3, 0.15}; // rad
+const double amplitud[2] = {20.0*M_PI/180.0, 10.0*M_PI/180.0}; // rad
 const double frecuencia = 0.5; // hz
+const uint32_t PERIODO_LECTURA_MS = 20;
+uint32_t ultima_lectura = 0;
 // --------------------------------------------------------------
 // Comunicación I2C:
 const uint8_t AS5600 = 0x36; // dirección I2C del AS5600 (misma para ambos ejes)
@@ -124,6 +126,27 @@ void deshabilitar()
 // -------------------------------------------------------------
 // Un ciclo del lazo para el eje i. Notación útil:
 // qd_ref = referencia de velocidad, q_enc = lectura del encoder.
+
+double q_meta[2] = {50.0 * M_PI / 180.0, 0.0};   // posición objetivo (rad), por eje
+const double A_PLAN = 2.0;      // rad/s², aceleración del perfil (menor que A_LIM)
+
+// Velocidad de referencia fija
+//para usarla, hay que cambiar el segundo argumento de ciclo_eje() en tarea_lazo()
+double referencia_fija(int i)
+{
+    const double q_min = i == 0 ? Q_MIN_PAN : Q_MIN_TILT;
+    const double q_max = i == 0 ? Q_MAX_PAN : Q_MAX_TILT;
+    const double margen = MARGEN_LIMITE + 0.02;
+    const double meta = constrain(q_meta[i], q_min + margen, q_max - margen);
+
+    const double e = meta - q_cmd[i];             // se usa q_cmd (no el encoder) para no meter ruido
+    if (fabs(e) < 0.5 * microstep[i]) return 0.0; // ya llegó
+
+    double v = sqrt(2.0 * A_PLAN * fabs(e));      // perfil de frenado
+    v = min(v, 0.5 * fabs(e) / DT_EJECUTOR);      // cerca de la meta, no pasarse en un ciclo
+    return copysign(v, e);
+}
+
 void ciclo_eje(int i, double qd_ref, double q_enc)
 {
     const double dt = DT_EJECUTOR; // frecuencia de ejecución : 1 kHz
@@ -221,45 +244,95 @@ void tarea_lazo(void *)
 // Setup:
 void setup()
 {
-    Serial.begin(115200); // debug
+    Serial.begin(115200);
+    habilitado = false;
 
-    for (int i = 0; i < 2; ++i) { //Inicialmente todo a tierra
-        // Drivers: pines, micropaso del DRV8825 (M2 a tierra) y EN en bajo (encendidos):
-        for (int pin : {PIN_EN[i], PIN_M0[i], PIN_M1[i], PIN_STEP[i], PIN_DIR[i]}) {
+    // 0 = PAN, 1 = TILT. EN en HIGH mantiene el driver deshabilitado.
+    for (int i = 0; i < 2; ++i) {
+        pinMode(PIN_EN[i], OUTPUT);
+        digitalWrite(PIN_EN[i], HIGH);
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        const char *nombre = (i == 0) ? "PAN" : "TILT";
+
+        // Configura los pines del DRV8825 de este eje.
+        for (int pin : {PIN_M0[i], PIN_M1[i], PIN_STEP[i], PIN_DIR[i]}) {
             pinMode(pin, OUTPUT);
             digitalWrite(pin, LOW);
         }
-        // Activación según el microstepping
-        digitalWrite(PIN_M0[i], MICROPASOS[i] == 2 || MICROPASOS[i] == 8 ? HIGH : LOW);
-        digitalWrite(PIN_M1[i], MICROPASOS[i] == 4 || MICROPASOS[i] == 8 ? HIGH : LOW);
-        microstep[i] = 2.0 * M_PI / (PASOS_VUELTA * MICROPASOS[i] * RELACION[i]);
 
-        // Encoder: se elige la vuelta del motor más cercana al origen:
-        bus_i2c[i]->begin(PIN_SDA[i], PIN_SCL[i], 400000); // freq de 400 kHz
-        bus_i2c[i]->setTimeOut(2); // 100 ms de timeout
-        uint16_t value = 0; // para almacenar los datos de 12 bits
-        leer_2_bytes(i, AS5600, AS5600_REG_ANG, value);
+        // Misma configuración de micropasos de tu prueba de movimiento.
+        // MODE2 está conectado a GND.
+        digitalWrite(PIN_M0[i],
+                     (MICROPASOS[i] == 2 || MICROPASOS[i] == 8) ? HIGH : LOW);
+        digitalWrite(PIN_M1[i],
+                     (MICROPASOS[i] == 4 || MICROPASOS[i] == 8) ? HIGH : LOW);
+
+        microstep[i] = 2.0 * M_PI /
+                       (PASOS_VUELTA * MICROPASOS[i] * RELACION[i]);
+
+        // PAN usa Wire y TILT usa Wire1, cada uno con sus pines de config.h.
+        if (!bus_i2c[i]->begin(PIN_SDA[i], PIN_SCL[i], 400000)) {
+            Serial.printf("%s: fallo al iniciar I2C (SDA=%d, SCL=%d)\n",
+                          nombre, PIN_SDA[i], PIN_SCL[i]);
+            return;
+        }
+        bus_i2c[i]->setTimeOut(2);
+
+        // Primera lectura válida del AS5600 de este eje.
+        uint16_t value = 0;
+        if (!leer_2_bytes(i, AS5600, AS5600_REG_ANG, value)) {
+            Serial.printf("%s: el AS5600 no responde (SDA=%d, SCL=%d)\n",
+                          nombre, PIN_SDA[i], PIN_SCL[i]);
+            return;
+        }
+
         raw_val_previo[i] = value & 0x0FFF;
-        vueltas[i] = (int)lround(-(raw_val_previo[i] - CERO_ENC[i]) / 4096.0);
+        const double diferencia = (double)raw_val_previo[i] - CERO_ENC[i];
+        vueltas[i] = (int)lround(-diferencia / 4096.0);
 
-        // El lazo parte quieto en la posición medida:
-        q_cmd[i] = angulo(i);
-        objetivo[i] = posicion[i] = lround(q_cmd[i] / microstep[i]);
+        // La trayectoria arranca desde la posición medida de cada eje.
+        const double cuentas = 4096.0 * vueltas[i] + diferencia;
+        q_cmd[i] = SIGNO_ENC[i] * cuentas * (2.0 * M_PI / 4096.0)
+                   / RELACION[i];
+        qd_cmd[i] = 0.0;
+
+        const long pasos_iniciales = lround(q_cmd[i] / microstep[i]);
+        posicion[i] = pasos_iniciales;
+        objetivo[i] = pasos_iniciales;
+
+        Serial.printf("%s: encoder OK | raw=%d | posicion inicial=%.2f grados\n",
+                      nombre, raw_val_previo[i], q_cmd[i] * 180.0 / M_PI);
     }
-    // -------------------------------------------------------------
-    // Timer de pasos:
-    // Timer HW 0, divisor 80 (reloj 80 MHz / 80 = 1 MHz -> 1 us por cuenta), cuenta hacia arriba.
-    hw_timer_t *timer = timerBegin(0, 80, true);
-    timerAttachInterrupt(timer, pulso, true); // ISR pulso() en cada alarma (true = por flanco)
-    timerAlarmWrite(timer, 50, true); // alarma cada 50 us (20 kHz), true = se recarga sola
-    timerAlarmEnable(timer); // arranca las interrupciones
-    // Como cada micropaso usa 2 llamadas, la velocidad máx. es 10.000 micropasos/s por eje.
 
-    // Tarea del lazo fijada al núcleo 1 (el 0 lo usa WiFi/sistema):
-    // función, nombre, stack 4096 bytes, sin parámetro, prioridad máxima, sin handle, núcleo 1.
-    xTaskCreatePinnedToCore(tarea_lazo, "lazo", 4096, nullptr, configMAX_PRIORITIES - 1, nullptr, 1);
+    // Mismo temporizador de 50 us que usaste para mover los motores.
+    hw_timer_t *timer = timerBegin(0, 80, true);
+    if (timer == nullptr) {
+        Serial.println("Fallo al crear el timer de pasos");
+        return;
+    }
+
+    timerAttachInterrupt(timer, pulso, true);
+    timerAlarmWrite(timer, 50, true);
+
+    // Ambos encoders ya respondieron y ambos objetivos están inicializados.
+    digitalWrite(PIN_EN[0], LOW);
+    digitalWrite(PIN_EN[1], LOW);
+    habilitado = true;
+    timerAlarmEnable(timer);
+
+    if (xTaskCreatePinnedToCore(tarea_lazo, "lazo", 4096, nullptr,
+                                configMAX_PRIORITIES - 1, nullptr, 1) != pdPASS) {
+        deshabilitar();
+        timerAlarmDisable(timer);
+        Serial.println("Fallo al crear la tarea de control");
+        return;
+    }
+
+    Serial.println("Control de PAN y TILT iniciado");
 }
-// ==========================================================================================
+
 // Loop: imprime una muestra cada 20 ms.
 void loop()
 {
@@ -272,9 +345,20 @@ void loop()
     portENTER_CRITICAL(&candado);
     const auto m = muestra;
     portEXIT_CRITICAL(&candado);
-
-    Serial.printf("%lu %.4f %.4f %.4f %.4f %.4f %.4f %u%s\n", ahora,
-                  m.q_cmd[0], m.q_enc[0], m.e_hat[0],
-                  m.q_cmd[1], m.q_enc[1], m.e_hat[1],
-                  (unsigned)m.dur_max, habilitado ? "" : " OFF");
+    
+    if (ahora - ultima_lectura >= PERIODO_LECTURA_MS) {
+        ultima_lectura = ahora;
+        Serial.printf(
+        "Ref PAN=%.2f deg, Encoder PAN=%.2f deg, "
+        "Ref TILT=%.2f deg, Encoder TILT=%.2f deg, "
+        "Duracion max=%lu us, Estado=%s\n",
+        m.q_cmd[0] * 180.0 / M_PI,
+        m.q_enc[0] * 180.0 / M_PI,
+        m.q_cmd[1] * 180.0 / M_PI,
+        m.q_enc[1] * 180.0 / M_PI,
+        m.dur_max,
+        habilitado ? "ON" : "OFF"
+    );
+    }
+    
 }
