@@ -9,6 +9,7 @@
 
 #include <opencv2/core/core.hpp>
 #include <opencv2/videoio.hpp>   // cv::VideoCapture (OpenCV 4)
+#include <cstdio>                // FILE: salida de rpicam-vid (cámara de la Pi)
 #include <vector>
 #include <string>
 #include <map>
@@ -51,14 +52,28 @@ class DetectorLaser
 public:
     // El constructor que se ejecuta automáticamente cuando se crea un objeto de esta clase
     DetectorLaser();
-    // Abre la fuente: 0 = cámara (id_cam), 1 = archivo de video (NOMBRE_ARCHIVO)
+    // Cierra la cámara de la Pi si quedó abierta
+    ~DetectorLaser();
+    // Abre la fuente: 0 = cámara (en la Pi, rpicam-vid; si no está, id_cam con VideoCapture),
+    // 1 = archivo de video (NOMBRE_ARCHIVO)
     void abrirFuente(int id_cam);
     // Procesa un frame completo (pasos 0 a 7) y devuelve el candidato ganador
     Candidato procesarFrame();
+    // Procesa una imagen BGR que ya capturó otro programa (pasos 1 a 6, sin dibujar). La usa el
+    // perfil cvproj de la torreta, que recibe los cuadros de su propia cámara. La imagen no se
+    // modifica.
+    Candidato procesarImagen(const cv::Mat &bgr);
+    // Candidatos del último cuadro procesado (para mostrarlos en el dashboard)
+    const std::vector<Candidato> &ultimosCandidatos() const { return candidatos_; }
 
 private:
     // Lee el siguiente frame de la cámara, del video o de la imagen fija
     void leerFrame(cv::Mat *frame);
+    // Cámara de la Pi con rpicam-vid (cuadros YUV420 por un pipe), con el shutter y la ganancia
+    // actuales (shutter_, ganancia_). Para cambiarlos hay que cerrarla y volver a abrirla.
+    void abrirCamaraPi();
+    void cerrarCamaraPi();
+    bool leerCamaraPi(cv::Mat *frame);
 
 //===================================================================================
 // Parte 2: ¿Qué zonas brillan? (pasos 1 a 3)
@@ -97,19 +112,48 @@ public:
     cv::Mat obtenerCuadroAnotado();
     // Máscara de brillo con morfología (para ver qué está segmentando el detector)
     cv::Mat obtenerCuadroUmbral();
+    // Dibuja sobre img (del mismo tamaño que el cuadro procesado) los candidatos del último cuadro
+    // y, en la esquina superior derecha, una miniatura de la máscara de brillo
+    void dibujar(cv::Mat &img) const;
 
 private:
     // Puntos, puntajes y colores de los candidatos, líneas entre parejas y círculo en el ganador
-    void dibujarResultado(cv::Mat *frame, std::vector<Candidato>* candidatos, Candidato ganador);
+    void dibujarResultado(cv::Mat *frame, const std::vector<Candidato>* candidatos, const Candidato &ganador) const;
 
 //===================================================================================
-// PARTE 6: AUTOCALIBRACION (en construcción: la implementación está comentada en detector.cpp)
+// PARTE 6: AUTOAJUSTE (cada cuadro, después de elegir el ganador)
 //----------------------------------------------------------------------------------
 public:
-    // Fase 1 sube el umbral hasta que el fondo quede vacío; fase 2 lo baja hasta ver el láser.
-    // Usa leerFrame, umbralizar, aplicarMorfologia, buscarCandidatos, evaluarCandidatos y elegirGanador.
-    // Ojo: mientras no esté implementada, llamarla da error al enlazar (undefined reference).
+    // Valores con que está funcionando la cámara de la Pi (los cambia el autoajuste)
+    int shutterActual() const { return shutter_; }
+    float gananciaActual() const { return ganancia_; }
+    // true si el detector maneja la cámara (rpicam-vid) y por lo tanto puede ajustarla
+    bool controlaCamara() const { return pipe_ != nullptr; }
+
+    // Autocalibración antigua en dos fases (comentada en detector.cpp, reemplazada por el autoajuste).
+    // Ojo: llamarla da error al enlazar (undefined reference).
     void calibrar();
+
+private:
+    // Lo que se mide de la escena en cada cuadro (sobre brillo_ = máx de B, G, R)
+    struct MedidaEscena
+    {
+        float fondoMedio;        // percentil 99 de los píxeles no saturados
+        float fondoAlto;         // percentil 99.9 de los píxeles no saturados
+        float fraccionSaturada;  // fracción de píxeles con brillo >= 250
+        float picoLaser;         // brillo máximo en el punto ganador, o -1 si no hubo ganador
+    };
+    MedidaEscena medirEscena() const;
+    // Llama a ajustarUmbral y, si el detector maneja la cámara, a ajustarCamara
+    void autoajustar();
+    // Software, cada cuadro: umbralGrisMin entre el fondo y el láser
+    void ajustarUmbral(bool siguiendo);
+    // Cámara: shutter y ganancia, solo si la escena se sale de rango (reinicia rpicam-vid)
+    void ajustarCamara(bool siguiendo);
+    // Reparte una exposición total (shutter x ganancia) y reinicia la cámara con ella
+    void aplicarExposicion(double exposicion, const char *motivo);
+    // Shutter más largo posible a camFps (µs)
+    int shutterMaximo() const;
 
 //===================================================================================
 // VARIABLES Y OBJETOS
@@ -119,7 +163,25 @@ private:
     cv::Mat frame_procesado;   // máscara de brillo con morfología
     cv::Mat frame_bin;         // máscara de brillo SIN morfología: mide el tamaño real del punto
 
+    cv::Mat brillo_;           // brillo del último cuadro (máx de B, G, R), lo mide el autoajuste
+
     cv::VideoCapture camara;   // cámara o archivo de video abierto en abrirFuente
+
+    std::vector<Candidato> candidatos_; // candidatos del último cuadro (con puntaje)
+    Candidato ganador_;                 // ganador del último cuadro (esLaser = false si no hubo)
+    int numObjetos_;                    // manchas del último cuadro (antes de filtrar por área)
+
+    // Cámara de la Pi (parte 1)
+    std::FILE *pipe_;                       // salida estándar de rpicam-vid, o nullptr
+    std::vector<unsigned char> bufYuv_;     // un cuadro YUV420 crudo
+    int shutter_;                           // µs
+    float ganancia_;                        // ganancia analógica
+
+    // Estado del autoajuste (parte 6): promedios móviles y contadores
+    float fondoMedioF_, fondoAltoF_, saturadaF_, picoLaserF_, umbralF_;
+    int cuadrosSinLaser_;          // cuadros seguidos sin ganador
+    int cuadrosPidiendoCambio_;    // cuadros seguidos en que la cámara quedó fuera de rango
+    int cuadrosDesdeCambio_;       // cuadros desde el último cambio de cámara
 };
 
 //===================================================================================
@@ -182,6 +244,28 @@ public:
     int ganadorMinSolitario;
     int ganadorMinPareja;
     int ganadorBonoPareja;
+
+    // Parte 6: cámara de la Pi (rpicam-vid) y autoajuste. Los valores con decimales van en
+    // décimas o centésimas porque el archivo de parámetros solo guarda enteros.
+    int camFps;                   // cuadros por segundo pedidos a la cámara
+    int camShutter;               // shutter con que parte la cámara (µs); el autoajuste lo actualiza
+    int camGananciaDecimas;       // ganancia con que parte (80 = 8.0); el autoajuste la actualiza
+    int camAwbRojoCent;           // balance de blancos fijo, rojo (160 = 1.60)
+    int camAwbAzulCent;           // balance de blancos fijo, azul (140 = 1.40)
+    int camSaturacionCent;        // saturación (150 = 1.50)
+    int autoAjuste;               // 1 = autoajuste activo, 0 = todo fijo (para ajustar a mano)
+    int autoFondoObjetivo;        // brillo del fondo (percentil 99) que se busca mientras no se ve el láser
+    int autoFondoMax;             // fondo sobre el que se baja la exposición aunque se esté siguiendo
+    int autoPicoMin;              // láser más tenue que esto: se sube la exposición (si el fondo lo permite)
+    int autoPicoMax;              // láser más brillante que esto: se baja (saturado pierde el halo)
+    int autoMargenUmbral;         // buscando: umbral = fondo alto + este margen
+    int autoUmbralMin;            // el umbral nunca baja de esto
+    int autoSaturadosMilesimas;   // fracción de píxeles saturados (en milésimas) desde la que se baja
+    int autoGananciaMax;          // ganancia máxima
+    int autoShutterBase;          // shutter preferido (µs): 10000 no deja franjas con luz de 50 Hz
+    int autoShutterMin;           // shutter mínimo (µs), para escenas con mucha luz
+    int autoShutterMax;           // shutter máximo (µs); además se limita a lo que permite camFps
+    int autoCuadrosConfirmar;     // cuadros seguidos fuera de rango antes de cambiar la cámara
 
 private:
     std::map<std::string,int> mapa;   // nombre -> valor leído del archivo

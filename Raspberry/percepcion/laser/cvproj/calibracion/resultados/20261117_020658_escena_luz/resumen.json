@@ -1,0 +1,228 @@
+{
+  "info": {
+    "nombre": "20261117_020658_escena_luz",
+    "fecha_pi": "2026-11-17T02:06:58",
+    "modelo": "ov5647",
+    "sensor": "{'bit_depth': 10, 'output_size': (640, 480)}",
+    "pedido": {
+      "shutter": 10000,
+      "gain": 1.0,
+      "awb": [
+        1.6,
+        1.4
+      ],
+      "sat": 1.5,
+      "denoise": "auto",
+      "fps": 50,
+      "sensor": "640x480"
+    },
+    "controles_enviados": {
+      "AeEnable": false,
+      "AwbEnable": false,
+      "ExposureTime": 10000,
+      "AnalogueGain": 1.0,
+      "ColourGains": [
+        1.6,
+        1.4
+      ],
+      "FrameDurationLimits": [
+        20000,
+        20000
+      ],
+      "Saturation": 1.5
+    },
+    "detector": {
+      "umbral": 230,
+      "area_min": 4,
+      "area_max": 150,
+      "max_manchas": 10,
+      "halo_radio": 6,
+      "s_min": 20,
+      "rojo_min": 10
+    }
+  },
+  "fondo": {
+    "cuadros": 100,
+    "brillo_max": 26,
+    "brillo_p99": 12,
+    "brillo_p99_9": 13,
+    "brillo_p99_99": 15,
+    "manchas_sobre_umbral_max": 0,
+    "pct_cuadros_con_manchas": 0.0
+  },
+  "laser": {
+    "cuadros": 500,
+    "fps_real": 50.08,
+    "intervalo_ms": {
+      "min": 19.94,
+      "p5": 19.96,
+      "p50": 19.97,
+      "p95": 19.98,
+      "max": 20.0
+    },
+    "cuadros_perdidos_por_camara": 0,
+    "proceso_ms": {
+      "min": 3.98,
+      "p5": 4.04,
+      "p50": 4.77,
+      "p95": 6.16,
+      "max": 37.76
+    },
+    "pct_ok": 0.0,
+    "pct_ok_con_halo": 0.0,
+    "estados": {
+      "bajo_umbral": 500
+    },
+    "saltos_de_posicion": 0,
+    "rachas_de_perdida": {
+      "cantidad": 1,
+      "largo_cuadros": {
+        "min": 500.0,
+        "p5": 500.0,
+        "p50": 500.0,
+        "p95": 500.0,
+        "max": 500.0
+      },
+      "ms_entre_inicios": null,
+      "primeras": [
+        {
+          "cuadro": 0,
+          "t_ms": 0.0,
+          "largo": 500,
+          "estado": "bajo_umbral"
+        }
+      ]
+    },
+    "pico": {
+      "min": 20.0,
+      "p5": 24.95,
+      "p50": 45.5,
+      "p95": 69.0,
+      "max": 87.0
+    },
+    "area": null,
+    "area50": {
+      "min": 4.0,
+      "p5": 7.0,
+      "p50": 12.0,
+      "p95": 23.05,
+      "max": 377.0
+    },
+    "redondez": null,
+    "saturados": null,
+    "halo": {
+      "min": 0.0,
+      "p5": 0.0,
+      "p50": 31.0,
+      "p95": 44.0,
+      "max": 70.0
+    },
+    "tono": {
+      "min": 13.0,
+      "p5": 40.0,
+      "p50": 50.0,
+      "p95": 60.0,
+      "max": 60.0
+    },
+    "fondo_max_con_laser": {
+      "min": 18.0,
+      "p5": 21.0,
+      "p50": 24.0,
+      "p95": 27.0,
+      "max": 30.0
+    },
+    "n_manchas": {
+      "min": 0.0,
+      "p5": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "posicion_x": null,
+    "posicion_y": null,
+    "metadatos": {
+      "exp_us": {
+        "min": 9969.0,
+        "p5": 9969.0,
+        "p50": 9969.0,
+        "p95": 9969.0,
+        "max": 9969.0
+      },
+      "gan_analog": {
+        "min": 1.0,
+        "p5": 1.0,
+        "p50": 1.0,
+        "p95": 1.0,
+        "max": 1.0
+      },
+      "gan_digital": {
+        "min": 1.0,
+        "p5": 1.0,
+        "p50": 1.0,
+        "p95": 1.0,
+        "max": 1.0
+      },
+      "awb_r": {
+        "min": 1.6,
+        "p5": 1.6,
+        "p50": 1.6,
+        "p95": 1.6,
+        "max": 1.6
+      },
+      "awb_b": {
+        "min": 1.4,
+        "p5": 1.4,
+        "p50": 1.4,
+        "p95": 1.4,
+        "max": 1.4
+      }
+    },
+    "frecuencias_hz": {
+      "pico": [
+        {
+          "hz": 3.1,
+          "amplitud": 3.14
+        },
+        {
+          "hz": 6.21,
+          "amplitud": 2.65
+        },
+        {
+          "hz": 22.03,
+          "amplitud": 2.6
+        }
+      ],
+      "area50": [
+        {
+          "hz": 0.1,
+          "amplitud": 4.26
+        },
+        {
+          "hz": 8.81,
+          "amplitud": 0.91
+        },
+        {
+          "hz": 12.02,
+          "amplitud": 0.8
+        }
+      ],
+      "halo": [
+        {
+          "hz": 14.82,
+          "amplitud": 3.19
+        },
+        {
+          "hz": 0.1,
+          "amplitud": 3.02
+        },
+        {
+          "hz": 14.92,
+          "amplitud": 2.69
+        }
+      ]
+    },
+    "sugerencias": {
+      "umbralGrisMin": "SIN MARGEN: el fondo llega a 26 y el láser baja a 24.95 en el 5% de los cuadros"
+    }
+  }
+}

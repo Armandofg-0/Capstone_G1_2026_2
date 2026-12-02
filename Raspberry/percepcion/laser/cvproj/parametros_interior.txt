@@ -1,5 +1,5 @@
 umbralGrisMin
-200
+105
 valorBinario
 256
 erosionPix
@@ -15,9 +15,9 @@ candMaxObjetos
 candAreaMin
 4
 candAreaMax
-150
+40
 colorTamanoCuadrado
-4
+6
 colorSMin
 20
 colorSMax
@@ -31,7 +31,7 @@ puntajeTamano
 puntajeRedondez
 30
 areaEsperada
-8
+12
 areaDifMax
 30
 parejaDistMin
@@ -44,3 +44,5 @@ ganadorMinPareja
 50
 ganadorBonoPareja
 20
+rojoMinPixeles
+10

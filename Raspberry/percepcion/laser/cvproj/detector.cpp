@@ -6,7 +6,7 @@
 //   Parte 3  Es un laser?        (pasos 4-5) evaluarCandidatos, contarColor, calcularPuntajes
 //   Parte 4  Elegir ganador      (paso 6)    elegirGanador
 //   Parte 5  Dibujar             (paso 7)    dibujarResultado, obtenerCuadroAnotado/Umbral
-//   Parte 6  Autocalibracion                 calibrar (en construccion)
+//   Parte 6  Autoajuste          (cada cuadro) medirEscena, ajustarUmbral, ajustarCamara
 //   Parte 7  Parametros                      Parametros: valores por defecto y archivos
 #include "detector.h"
 #include <opencv2/core/core.hpp>
@@ -21,6 +21,8 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>  // popen/fread: cámara de la Pi con rpicam-vid (parte 1)
+#include <cstdlib> // system
 
 using namespace std;
 using namespace cv;
@@ -32,15 +34,49 @@ using namespace cv;
 // Ancho de trabajo: los parámetros (áreas y distancias) están escalados a 640 px de ancho, como la
 // Pi Camera a 640x480. Si la fuente entrega otro tamaño, leerFrame reescala cada frame a este ancho.
 const int ANCHO_TRABAJO = 640;
+const int ALTO_TRABAJO = 480;
+// Cuadros que se botan al abrir (o reabrir) la cámara de la Pi, mientras se aplican los controles
+const int CUADROS_DESCARTE = 2;
 //----------------------------------------------------------------------------------
 // El constructor que se ejecuta automáticamente cuando se crea un objeto de esta clase
 DetectorLaser::DetectorLaser(){
+    numObjetos_ = 0;
+    pipe_ = nullptr;
+    shutter_ = 0;
+    ganancia_ = 0.0f;
+    // -1 = "todavía sin medir": el autoajuste parte de la primera medida
+    fondoMedioF_ = -1.0f;
+    fondoAltoF_ = -1.0f;
+    saturadaF_ = 0.0f;
+    picoLaserF_ = -1.0f;
+    umbralF_ = -1.0f;
+    cuadrosSinLaser_ = 1000000; // parte "buscando"
+    cuadrosPidiendoCambio_ = 0;
+    cuadrosDesdeCambio_ = 0;
 }
 //----------------------------------------------------------------------------------
-// Función que determina si la fuente va a venir de la cámara o de un video. 
+// Destructor: cierra rpicam-vid si quedó abierto
+DetectorLaser::~DetectorLaser(){
+    cerrarCamaraPi();
+}
+//----------------------------------------------------------------------------------
+// Función que determina si la fuente va a venir de la cámara o de un video.
 void DetectorLaser::abrirFuente(int id_cam)
 {
-    // Abre la cámara de la raspberry (o del pc para debug)
+#ifdef __linux__
+    // En la Pi se usa rpicam-vid: deja fijar shutter, ganancia y balance de blancos (VideoCapture
+    // no puede con libcamera), que es lo que necesita el autoajuste (parte 6)
+    if (FUENTE_FRAME == 0 && system("command -v rpicam-vid > /dev/null 2>&1") == 0){
+        shutter_ = gParametros.camShutter;
+        ganancia_ = gParametros.camGananciaDecimas / 10.0f;
+        abrirCamaraPi();
+        cout << "Detector laser listo" << endl;
+        cout << "La fuente entrega " << ANCHO_TRABAJO << "x" << ALTO_TRABAJO << " (camara de la Pi, rpicam-vid)" << endl;
+        return;
+    }
+#endif
+    // Abre la cámara del pc (debug) o, si no está rpicam-vid, la cámara por VideoCapture. En ese
+    // caso el autoajuste solo mueve el umbral: no puede tocar la cámara.
     if (FUENTE_FRAME == 0){
         camara = VideoCapture(id_cam); // Abre la cámara
         camara.set(CAP_PROP_FRAME_WIDTH, ANCHO_TRABAJO); // ancho (es solo una petición: la cámara puede no respetarla)
@@ -68,14 +104,88 @@ void DetectorLaser::abrirFuente(int id_cam)
     }
 }
 //----------------------------------------------------------------------------------
+// Función que lanza rpicam-vid con el shutter y la ganancia actuales. Entrega cuadros YUV420 crudos
+// de ANCHO_TRABAJO x ALTO_TRABAJO por su salida estándar, que se lee como un archivo (pipe).
+void DetectorLaser::abrirCamaraPi()
+{
+#ifdef __linux__
+    ostringstream cmd;
+    cmd << fixed << setprecision(2)
+        << "rpicam-vid -n -t 0 --codec yuv420 --flush"
+        << " --width " << ANCHO_TRABAJO << " --height " << ALTO_TRABAJO
+        << " --framerate " << gParametros.camFps
+        << " --shutter " << shutter_
+        << " --gain " << ganancia_
+        << " --awbgains " << gParametros.camAwbRojoCent / 100.0 << "," << gParametros.camAwbAzulCent / 100.0
+        << " --saturation " << gParametros.camSaturacionCent / 100.0
+        << " --denoise auto -o - 2>/dev/null";
+    pipe_ = popen(cmd.str().c_str(), "r");
+    if (!pipe_) throw 1;
+    bufYuv_.resize((size_t)ANCHO_TRABAJO * ALTO_TRABAJO * 3 / 2);
+
+    // Si rpicam-vid no arrancó (por ejemplo, la cámara la tiene otro programa) no llega ningún cuadro
+    Mat descarte;
+    for (int i = 0; i < CUADROS_DESCARTE; i++)
+    {
+        if (!leerCamaraPi(&descarte))
+        {
+            cerrarCamaraPi();
+            cout << "rpicam-vid no entrego cuadros (la camara esta ocupada?)" << endl;
+            throw 1;
+        }
+    }
+    ostringstream msg;
+    msg << fixed << setprecision(1) << "Camara Pi: shutter " << shutter_ << " us, ganancia " << ganancia_
+        << ", " << gParametros.camFps << " fps";
+    cout << msg.str() << endl;
+#else
+    throw 1; // rpicam-vid solo existe en la Pi
+#endif
+}
+//----------------------------------------------------------------------------------
+// Función que cierra rpicam-vid. Al cerrar el pipe, rpicam-vid termina en su siguiente escritura y
+// pclose espera a que suelte la cámara (así se puede volver a abrir enseguida).
+void DetectorLaser::cerrarCamaraPi()
+{
+#ifdef __linux__
+    if (pipe_)
+    {
+        pclose(pipe_);
+        pipe_ = nullptr;
+    }
+#endif
+}
+//----------------------------------------------------------------------------------
+// Función que lee un cuadro YUV420 completo de rpicam-vid y lo pasa a BGR. false si no llegó.
+bool DetectorLaser::leerCamaraPi(Mat *frame)
+{
+    if (!pipe_) return false;
+    size_t total = bufYuv_.size(), leidos = 0;
+    while (leidos < total) // fread puede entregar el cuadro en pedazos
+    {
+        size_t n = fread(bufYuv_.data() + leidos, 1, total - leidos, pipe_);
+        if (n == 0) return false;
+        leidos += n;
+    }
+    // YUV420 (I420): el plano Y (alto filas) y luego U y V (alto/2 filas en total), un byte por pixel
+    Mat yuv(ALTO_TRABAJO * 3 / 2, ANCHO_TRABAJO, CV_8UC1, bufYuv_.data());
+    cvtColor(yuv, *frame, COLOR_YUV2BGR_I420);
+    return true;
+}
+//----------------------------------------------------------------------------------
 // Función que permite la lectura constantes de frames provenientes de:
-// 0 = webcam, 1 = archivo mp4, 2 = imagen fija
+// 0 = cámara (de la Pi o webcam), 1 = archivo mp4, 2 = imagen fija
 void DetectorLaser::leerFrame(Mat *frame)
 {
     // >> es básicamente "sacar el siguiente frame de camara y ponerlo en frame"
     switch(FUENTE_FRAME){
         case 0: // cámara en vivo
-            camara >> *frame;
+            if (pipe_)
+            {
+                if (!leerCamaraPi(frame)) throw 4;
+            }
+            else
+                camara >> *frame;
             break;
         case 1: // archivo de video
             camara >> *frame;
@@ -100,21 +210,40 @@ void DetectorLaser::leerFrame(Mat *frame)
 //----------------------------------------------------------------------------------
 // Función que hace el procesamiento del cuadro completo para la detección del láser.
 Candidato DetectorLaser::procesarFrame()
-{   // Creamos una lista vacía de objetos "Candidato"
-    vector<Candidato> candidatos; 
-    leerFrame(&frame_color); // 0. Leer el frame en BGR
+{
+    Mat frame;
+    leerFrame(&frame); // 0. Leer el frame en BGR (ya reescalado a ANCHO_TRABAJO)
+    Candidato ganador = procesarImagen(frame); // pasos 1 a 6
+    dibujarResultado(&frame_color, &candidatos_, ganador_); // 7: dibujar (solo para debug)
+    return ganador;
+}
+//----------------------------------------------------------------------------------
+// Función que hace los pasos 1 a 6 sobre una imagen BGR que ya se tiene (de leerFrame o de la
+// cámara de la torreta). No modifica bgr: si ya viene a ANCHO_TRABAJO solo se lee.
+Candidato DetectorLaser::procesarImagen(const Mat &bgr)
+{
+    if (bgr.cols != ANCHO_TRABAJO) // mismo reescalado que leerFrame
+    {
+        double escala = (double)ANCHO_TRABAJO / bgr.cols;
+        resize(bgr, frame_color, Size(), escala, escala, INTER_AREA);
+    }
+    else
+        frame_color = bgr.clone(); // copia: procesarFrame dibuja encima y bgr no se toca
+
+    // Creamos una lista vacía de objetos "Candidato"
+    candidatos_.clear();
     // para segmentar, generamos una copia (el frame a color lo usamos luego)
     frame_procesado = frame_color.clone();
 
-    umbralizar(&frame_procesado); // 1. Hallar los puntos brillantes (en base a un umbral) 
+    umbralizar(&frame_procesado); // 1. Hallar los puntos brillantes (en base a un umbral)
     // Creamos una copia de la máscara porque luego la necesitamos para medir área, centro y redondez reales del punto
     frame_bin = frame_procesado.clone();
     aplicarMorfologia(&frame_procesado); // 2. Limpiar las manchas (ruido)
-    buscarCandidatos(&frame_procesado, &frame_bin, &candidatos); // 3: Armar candidatos
-    evaluarCandidatos(&candidatos); // 4 y 5: color y puntaje
-    Candidato ganador = elegirGanador(&candidatos); // 6: ganador (de tipo "Candidato")
-    dibujarResultado(&frame_color, &candidatos, ganador);    // 7: dibujar (solo para debug)
-    return ganador;
+    buscarCandidatos(&frame_procesado, &frame_bin, &candidatos_); // 3: Armar candidatos
+    evaluarCandidatos(&candidatos_); // 4 y 5: color y puntaje
+    ganador_ = elegirGanador(&candidatos_); // 6: ganador (de tipo "Candidato")
+    autoajustar(); // parte 6: umbral y cámara para el próximo cuadro
+    return ganador_;
 }
 //===================================================================================
 // Parte 2: ¿Qué zonas brillan? (pasos 1 a 3)
@@ -124,8 +253,9 @@ void DetectorLaser::umbralizar(Mat *frame)
 {
     vector<Mat> canales;
     split(*frame, canales);
-    Mat brillo = max(max(canales[0], canales[1]), canales[2]);
-    threshold(brillo, *frame, gParametros.umbralGrisMin, gParametros.valorBinario, THRESH_BINARY);
+    // Brillo = el canal más alto de cada píxel. Se guarda en brillo_ para el autoajuste (parte 6)
+    brillo_ = max(max(canales[0], canales[1]), canales[2]);
+    threshold(brillo_, *frame, gParametros.umbralGrisMin, gParametros.valorBinario, THRESH_BINARY);
     /*cvtColor(*frame, *frame, COLOR_BGR2GRAY); // Pasamos de BGR (3 canales) a escala de grises (un puro canal)
     // Binarizamos la imagen según un umbralGrisMin, aplicando valorBinario (255) a los valores mayores a dicho umbral
     threshold(*frame, *frame, gParametros.umbralGrisMin, gParametros.valorBinario, THRESH_BINARY);*/
@@ -167,6 +297,7 @@ vector<Candidato>* DetectorLaser::buscarCandidatos(Mat *frame, Mat *frame_bin, v
     // centroides: es el centroide de cada mancha, pero acá no lo usamos (lo calculamos luego)
     // conectividad 8 (píxeles juntos si se tocan por un lado o diagonal), etiquetas de 32 bits y -1 para eliminar fondo
     int numObjetos = connectedComponentsWithStats(*frame, etiquetas, estadisticas, centroides, 8, CV_32S) - 1;
+    numObjetos_ = numObjetos; // el autoajuste sube el umbral si hay demasiadas manchas
 
     const int   MAX_OBJETOS = gParametros.candMaxObjetos; // cantidad máxima de candidatos
     const float AREA_MIN = gParametros.candAreaMin; // 4 px: el laser mide 2x2 como minimo
@@ -438,11 +569,11 @@ Candidato DetectorLaser::elegirGanador(vector<Candidato>* candidatos)
 // Función que dibuja sobre el frame lo que pensó el detector (solo para debug y ajuste de parámetros):
 // un punto con su puntaje y color en cada candidato, una línea entre parejas y un círculo verde en el ganador.
 // Recordar que OpenCV usa colores en orden B, G, R.
-void DetectorLaser::dibujarResultado(Mat *frame, vector<Candidato>* candidatos, Candidato ganador)
+void DetectorLaser::dibujarResultado(Mat *frame, const vector<Candidato>* candidatos, const Candidato &ganador) const
 {
     for(int i = 0; i < (int)candidatos->size(); i++) // recorrido por los candidatos
     {
-        Candidato* cand = &candidatos->at(i);
+        const Candidato* cand = &candidatos->at(i);
 
         // Punto rojo en cada candidato (radio 2, grosor 3)
         circle(*frame, Point(cand->x, cand->y), 2, Scalar(0,0,255), 3);
@@ -467,6 +598,13 @@ void DetectorLaser::dibujarResultado(Mat *frame, vector<Candidato>* candidatos, 
     {
         circle(*frame, Point(ganador.x, ganador.y), 5, Scalar(0,255,0), 3);
     }
+
+    // Estado del autoajuste en la esquina superior izquierda (umbral y, si la maneja, la cámara)
+    ostringstream estado;
+    estado << "umbral " << gParametros.umbralGrisMin;
+    if (pipe_) estado << " | shutter " << shutter_ << " us | ganancia " << fixed << setprecision(1) << ganancia_;
+    estado << " | auto " << (gParametros.autoAjuste ? "on" : "off");
+    putText(*frame, estado.str(), Point(5, 15), FONT_HERSHEY_PLAIN, 1, Scalar(0,255,255));
 }
 //----------------------------------------------------------------------------------
 // Función que entrega el frame a color con los dibujos de dibujarResultado (para mostrarlo en pantalla)
@@ -480,113 +618,271 @@ Mat DetectorLaser::obtenerCuadroUmbral()
 {
     return frame_procesado;
 }
-
-/*
-//--------------------
-// PARTE 6: AUTOCALIBRACION
-// Fase 1 sube el umbral hasta que el fondo quede vacio; fase 2 lo baja hasta ver el laser
-//--------------------
-
-const int PASO_SUBIDA = 5;
-const int PASO_BAJADA = 2;
-const int PASO_FINAL = 4;
-
-void DetectorLaser::calibrar()
+//----------------------------------------------------------------------------------
+// Función que dibuja sobre img lo del último cuadro: los candidatos (como dibujarResultado) y una
+// miniatura de la máscara de brillo (1/4 del tamaño) en la esquina superior derecha, con borde
+// amarillo. img debe tener el tamaño del cuadro procesado (ANCHO_TRABAJO de ancho).
+void DetectorLaser::dibujar(Mat &img) const
 {
-    cout << "Asegurate de que el laser NO este en la imagen." << endl;
-
-    cout << "Presiona Enter para continuar." << endl;
-    system("read");
-
-    // descarta los primeros cuadros para que la exposicion de la camara se estabilice
-    for( int i = 0; i <= 30; i++)
-    {
-        leerCuadro(&cuadroColor);
-    }
-
-    vector<Candidato> candidatos;
-    bool cuadroVacio = false;
-
-    while (!cuadroVacio)
-    {
-        leerCuadro(&cuadroColor);
-        Mat cuadroProc = cuadroColor.clone();
-
-        umbralizar(&cuadroProc);
-        Mat cuadroBin = cuadroProc.clone();
-        aplicarMorfologia(&cuadroProc);
-
-        candidatos.clear();   // solo los candidatos de ESTE cuadro
-        buscarCandidatos(&cuadroProc, &cuadroBin, &candidatos);
-
-        double areaEncontrada = 0;
-
-        for(int  i = 0; i < candidatos.size(); i++){
-            // el original sumaba en otra variable y esta quedaba siempre en 0
-            areaEncontrada = areaEncontrada + (candidatos.at(i)).area;
-        }
-
-        if(areaEncontrada == 0) cuadroVacio = true;
-
-        gParametros.umbralGrisMin = gParametros.umbralGrisMin + PASO_SUBIDA;
-
-    }
-
-    cout << "Calibracion del fondo terminada." << endl;
-    cout << "Enciende el laser y asegurate de que este en la imagen." << endl;
-    cout << "Presiona Enter para continuar." << endl;
-
-    system("read");
-
-    // ahora hay que comprobar que se encuentra el laser
-
-    // descarta 30 cuadros
-    for( int i = 0; i <= 30; i++)
-    {
-        leerCuadro(&cuadroColor);
-    }
-
-    bool laserEncontrado = false;
-
-    // baja el umbral de a poco mientras busca el laser
-
-    while(!laserEncontrado && gParametros.umbralGrisMin > 0)
-    {
-
-        leerCuadro(&cuadroColor);
-
-        // clone es necesario: la asignacion no copia la imagen
-        cuadroProc = cuadroColor.clone();
-
-        umbralizar(&cuadroProc);
-        cuadroBin = cuadroProc.clone();
-        aplicarMorfologia(&cuadroProc);
-
-        candidatos.clear();   // solo los candidatos de ESTE cuadro
-        buscarCandidatos(&cuadroProc, &cuadroBin, &candidatos);
-
-        evaluarCandidatos(&candidatos);
-
-        Candidato ganador = elegirGanador(&candidatos);
-
-        if(ganador.esLaser == true)
-        {
-            laserEncontrado = true;
-            gParametros.areaEsperada = ganador.area;
-        }
-        else
-        {
-            gParametros.umbralGrisMin = gParametros.umbralGrisMin - PASO_BAJADA;
-            cout << "umbral reducido" << endl;
-        }
-    }
-
-    // al final baja un poco mas, como margen
-    gParametros.umbralGrisMin = gParametros.umbralGrisMin - PASO_FINAL;
-
+    dibujarResultado(&img, &candidatos_, ganador_);
+    if (frame_procesado.empty() || img.cols < 8 || img.rows < 8)
+        return;
+    Mat mini, mini_bgr;
+    resize(frame_procesado, mini, Size(img.cols / 4, img.rows / 4), 0, 0, INTER_AREA);
+    if (img.channels() == 3) cvtColor(mini, mini_bgr, COLOR_GRAY2BGR);
+    else mini_bgr = mini;
+    Rect zona(img.cols - mini_bgr.cols, 0, mini_bgr.cols, mini_bgr.rows);
+    mini_bgr.copyTo(img(zona));
+    rectangle(img, zona, Scalar(0, 255, 255), 1);
 }
-*/
 
+//===================================================================================
+// PARTE 6: AUTOAJUSTE
+// Se ejecuta en cada cuadro, después de elegir el ganador, y prepara el siguiente:
+//   1. Mide la escena: el fondo (percentiles altos del brillo), cuánto está saturado y, si hubo
+//      ganador, el brillo del láser.
+//   2. Umbral (software, cada cuadro): si se está siguiendo el láser, a mitad de camino entre el
+//      fondo y el láser; si no, justo sobre el fondo para que cualquier punto que destaque pase a
+//      ser candidato (el color, el tamaño y la redondez deciden después).
+//   3. Cámara (shutter y ganancia, solo con rpicam-vid): buscando, lleva el fondo a un nivel fijo
+//      (escena oscura -> más ganancia; mucha luz -> menos ganancia y luego menos shutter).
+//      Siguiendo, solo corrige si el láser se satura o queda muy tenue, o si el fondo sube demasiado.
+//      rpicam-vid no acepta cambios en marcha: se reinicia (se pierden unos cuadros), por eso solo
+//      se cambia cuando la escena lleva un rato fuera de rango y no más de una vez por segundo.
+//----------------------------------------------------------------------------------
+// Para llevar un brillo b a un objetivo o, la exposición se multiplica por (o/b)^EXPONENTE. Medido en
+// la Pi (2026-11-30): el percentil 99 del fondo respondió casi lineal a la exposición (x0.44 -> x0.40,
+// x3.2 -> x3.2), así que 1.0. Con un exponente mayor (la gamma del ISP sería 2.2) cada cambio se pasaba
+// de largo y la cámara oscilaba. Si la respuesta real es más curva, 1.0 corrige de menos y converge en
+// más pasos, pero no oscila.
+const double GAMMA_APROX = 1.0;
+// Un cambio nunca multiplica ni divide la exposición por más de esto
+const double FACTOR_MAX_PASO = 4.0;
+// Zona muerta: si la exposición pedida difiere menos que este factor, no se reinicia la cámara
+// (1.5 en exposición es ~20 % en brillo)
+const double BANDA_CAMARA = 1.5;
+// Brillo desde el que un píxel se cuenta como saturado
+const int BRILLO_SATURADO = 250;
+//----------------------------------------------------------------------------------
+// Percentil p (0 a 1) de un histograma de 256 niveles, contando solo los niveles 0..hasta-1
+static float percentilHist(const Mat &hist, int hasta, double p)
+{
+    double total = 0;
+    for (int i = 0; i < hasta; i++) total += hist.at<float>(i);
+    if (total <= 0) return 0.0f;
+    double objetivo = p * total, acumulado = 0;
+    for (int i = 0; i < hasta; i++)
+    {
+        acumulado += hist.at<float>(i);
+        if (acumulado >= objetivo) return (float)i;
+    }
+    return (float)(hasta - 1);
+}
+//----------------------------------------------------------------------------------
+// Función que mide la escena sobre el brillo del último cuadro. El láser son unos pocos píxeles,
+// así que no mueve los percentiles 99 y 99.9: esos miden el fondo. Los saturados se cuentan aparte
+// para que una lámpara no se lleve el umbral a 255.
+DetectorLaser::MedidaEscena DetectorLaser::medirEscena() const
+{
+    MedidaEscena m;
+    int tamano = 256;
+    float rango[] = {0, 256};
+    const float *rangos[] = {rango};
+    Mat hist;
+    calcHist(&brillo_, 1, 0, Mat(), hist, 1, &tamano, rangos);
+
+    double saturados = 0;
+    for (int i = BRILLO_SATURADO; i < 256; i++) saturados += hist.at<float>(i);
+    m.fraccionSaturada = (float)(saturados / brillo_.total());
+    m.fondoMedio = percentilHist(hist, BRILLO_SATURADO, 0.99);
+    m.fondoAlto  = percentilHist(hist, BRILLO_SATURADO, 0.999);
+
+    // Brillo del láser: el máximo en un cuadrado de 9x9 alrededor del ganador
+    m.picoLaser = -1.0f;
+    if (ganador_.esLaser)
+    {
+        Rect zona = Rect((int)ganador_.x - 4, (int)ganador_.y - 4, 9, 9) & Rect(0, 0, brillo_.cols, brillo_.rows);
+        if (zona.area() > 0)
+        {
+            double maximo;
+            minMaxLoc(brillo_(zona), nullptr, &maximo);
+            m.picoLaser = (float)maximo;
+        }
+    }
+    return m;
+}
+//----------------------------------------------------------------------------------
+// Función que mide la escena, actualiza los promedios y ajusta umbral y cámara
+void DetectorLaser::autoajustar()
+{
+    if (!gParametros.autoAjuste || brillo_.empty()) return;
+    MedidaEscena m = medirEscena();
+
+    // ¿Se está siguiendo el láser? Se tolera perderlo medio segundo (un parpadeo no cuenta)
+    if (ganador_.esLaser) cuadrosSinLaser_ = 0;
+    else if (cuadrosSinLaser_ < 1000000) cuadrosSinLaser_++;
+    bool siguiendo = cuadrosSinLaser_ < max(1, gParametros.camFps / 2);
+
+    // Promedios móviles: suavizan el ruido de un cuadro a otro. Sin medida previa (al partir o
+    // después de cambiar la cámara) se parte de la medida actual.
+    const float A = 0.1f;
+    if (fondoMedioF_ < 0)
+    {
+        fondoMedioF_ = m.fondoMedio;
+        fondoAltoF_ = m.fondoAlto;
+        saturadaF_ = m.fraccionSaturada;
+    }
+    else
+    {
+        fondoMedioF_ += A * (m.fondoMedio - fondoMedioF_);
+        fondoAltoF_  += A * (m.fondoAlto - fondoAltoF_);
+        saturadaF_   += A * (m.fraccionSaturada - saturadaF_);
+    }
+    if (m.picoLaser >= 0)
+        picoLaserF_ = (picoLaserF_ < 0) ? m.picoLaser : picoLaserF_ + 0.3f * (m.picoLaser - picoLaserF_);
+    if (!siguiendo) picoLaserF_ = -1.0f;
+
+    ajustarUmbral(siguiendo);
+    if (pipe_) ajustarCamara(siguiendo);
+}
+//----------------------------------------------------------------------------------
+// Función que mueve umbralGrisMin hacia su objetivo (de a poco, para no saltar con el ruido)
+void DetectorLaser::ajustarUmbral(bool siguiendo)
+{
+    float objetivo;
+    if (siguiendo && picoLaserF_ > 0)
+        objetivo = (fondoAltoF_ + picoLaserF_) / 2.0f;          // a mitad entre fondo y láser
+    else
+        objetivo = fondoAltoF_ + gParametros.autoMargenUmbral;   // buscando: justo sobre el fondo
+    objetivo = std::min(std::max(objetivo, (float)gParametros.autoUmbralMin), (float)(BRILLO_SATURADO - 1));
+
+    if (umbralF_ < 0) umbralF_ = (float)gParametros.umbralGrisMin;
+    umbralF_ += 0.2f * (objetivo - umbralF_);
+
+    // Demasiadas manchas: buscarCandidatos descarta el cuadro entero, así que se sube rápido
+    if (numObjetos_ >= gParametros.candMaxObjetos)
+        umbralF_ = std::min(umbralF_ + 10.0f, (float)(BRILLO_SATURADO - 1));
+
+    gParametros.umbralGrisMin = cvRound(umbralF_);
+}
+//----------------------------------------------------------------------------------
+// Función que decide si hay que cambiar la exposición de la cámara y cuánto
+void DetectorLaser::ajustarCamara(bool siguiendo)
+{
+    cuadrosDesdeCambio_++;
+    const double fondo = std::max(1.0f, fondoMedioF_);
+    const char *motivo = "";
+    double factor = 1.0;
+
+    if (!siguiendo)
+    {
+        // Buscando: el fondo al nivel objetivo
+        factor = pow(gParametros.autoFondoObjetivo / fondo, GAMMA_APROX);
+        motivo = factor > 1 ? "buscando, escena oscura" : "buscando, escena clara";
+    }
+    else if (picoLaserF_ >= gParametros.autoPicoMax)
+    {
+        // El láser se satura: se vuelve blanco y pierde el halo de color
+        factor = pow(0.8 * gParametros.autoPicoMax / picoLaserF_, GAMMA_APROX);
+        motivo = "laser saturado";
+    }
+    else if (fondo > gParametros.autoFondoMax)
+    {
+        // El fondo se acerca al láser: menos margen para el umbral
+        factor = pow(gParametros.autoFondoObjetivo / fondo, GAMMA_APROX);
+        motivo = "fondo muy claro";
+    }
+    else if (picoLaserF_ > 0 && picoLaserF_ < gParametros.autoPicoMin && fondo < gParametros.autoFondoObjetivo)
+    {
+        // Láser tenue (sin color) y el fondo deja subir: hasta el fondo objetivo, sin saturar el láser
+        factor = std::min(pow(gParametros.autoFondoObjetivo / fondo, GAMMA_APROX),
+                          pow(0.8 * gParametros.autoPicoMax / picoLaserF_, GAMMA_APROX));
+        motivo = "laser tenue";
+    }
+
+    // Mucha luz: con muchos píxeles saturados se baja sí o sí, y con la mitad de eso no se sube
+    // (la histéresis evita que suba y baje una y otra vez)
+    const double limiteSat = gParametros.autoSaturadosMilesimas / 1000.0;
+    if (saturadaF_ > limiteSat)
+    {
+        factor = std::min(factor, 0.5);
+        motivo = "mucha luz (saturados)";
+    }
+    else if (saturadaF_ > limiteSat / 2)
+        factor = std::min(factor, 1.0);
+
+    factor = std::min(std::max(factor, 1.0 / FACTOR_MAX_PASO), FACTOR_MAX_PASO);
+
+    // Lo que la cámara puede dar: de shutter mínimo con ganancia 1 a shutter máximo con ganancia máxima
+    const double exposicion = shutter_ * (double)ganancia_;
+    const double expMin = gParametros.autoShutterMin * 1.0;
+    const double expMax = shutterMaximo() * (double)gParametros.autoGananciaMax;
+    const double nueva = std::min(std::max(exposicion * factor, expMin), expMax);
+    factor = nueva / exposicion;
+
+    // Solo si lleva varios cuadros seguidos fuera de la zona muerta y pasó al menos un segundo
+    if (factor > BANDA_CAMARA || factor < 1.0 / BANDA_CAMARA) cuadrosPidiendoCambio_++;
+    else cuadrosPidiendoCambio_ = 0;
+    if (cuadrosPidiendoCambio_ >= gParametros.autoCuadrosConfirmar && cuadrosDesdeCambio_ >= gParametros.camFps)
+        aplicarExposicion(nueva, motivo);
+}
+//----------------------------------------------------------------------------------
+// Función que reparte la exposición entre shutter y ganancia y reinicia la cámara. Se prefiere el
+// shutter base (10 ms, sin franjas con luz de 50 Hz) y la ganancia hace el resto; el shutter solo
+// se acorta si ni con ganancia 1 alcanza (mucha luz) y solo se alarga si la ganancia ya está al máximo.
+void DetectorLaser::aplicarExposicion(double exposicion, const char *motivo)
+{
+    int shutter = gParametros.autoShutterBase;
+    double ganancia = exposicion / shutter;
+    if (ganancia < 1.0)
+    {
+        ganancia = 1.0;
+        shutter = std::max(gParametros.autoShutterMin, (int)exposicion); // con luz artificial puede haber franjas
+    }
+    else if (ganancia > gParametros.autoGananciaMax)
+    {
+        ganancia = gParametros.autoGananciaMax;
+        shutter = std::min(shutterMaximo(), (int)(exposicion / ganancia));
+        // Sobre el shutter base, múltiplos de él (20 ms, 30 ms...): siguen sin franjas
+        if (shutter >= 2 * gParametros.autoShutterBase)
+            shutter = (shutter / gParametros.autoShutterBase) * gParametros.autoShutterBase;
+    }
+    ganancia = std::round(ganancia * 10.0) / 10.0; // rpicam-vid con un decimal
+    if (shutter == shutter_ && std::fabs(ganancia - ganancia_) < 0.05)
+        return;
+
+    // Cuánto cambia el brillo: se escalan umbral y láser para no perder el punto mientras se re-miden
+    const double escalaBrillo = pow((shutter * ganancia) / (shutter_ * (double)ganancia_), 1.0 / GAMMA_APROX);
+
+    ostringstream msg;
+    msg << fixed << setprecision(1) << "Autoajuste (" << motivo << "): shutter " << shutter_ << " -> " << shutter
+        << " us, ganancia " << ganancia_ << " -> " << ganancia
+        << " (fondo " << (int)fondoMedioF_ << ", saturados " << setprecision(2) << saturadaF_ * 100 << " %)";
+    cout << msg.str() << endl;
+
+    cerrarCamaraPi();
+    shutter_ = shutter;
+    ganancia_ = (float)ganancia;
+    abrirCamaraPi();
+
+    // Para que al guardar los parámetros (escribirArchivo) quede lo último que funcionó
+    gParametros.camShutter = shutter_;
+    gParametros.camGananciaDecimas = cvRound(ganancia_ * 10);
+
+    // El fondo se vuelve a medir desde cero; umbral y láser se escalan con el brillo
+    fondoMedioF_ = -1.0f;
+    if (umbralF_ > 0) umbralF_ = std::min((float)(umbralF_ * escalaBrillo), (float)(BRILLO_SATURADO - 1));
+    if (picoLaserF_ > 0) picoLaserF_ = (float)std::min(picoLaserF_ * escalaBrillo, 255.0);
+    cuadrosPidiendoCambio_ = 0;
+    cuadrosDesdeCambio_ = 0;
+}
+//----------------------------------------------------------------------------------
+// Shutter más largo que cabe en un cuadro a camFps (con un 5 % de margen) y en autoShutterMax
+int DetectorLaser::shutterMaximo() const
+{
+    int porCuadro = (int)(0.95 * 1e6 / std::max(1, gParametros.camFps));
+    return std::min(gParametros.autoShutterMax, porCuadro);
+}
 //===================================================================================
 // PARTE 7: PARÁMETROS
 // Valores por defecto y lectura/escritura de archivos de parámetros para ajustar en la Pi
@@ -642,6 +938,28 @@ Parametros::Parametros()
     ganadorMinSolitario = 50;   // puntaje mínimo de un solitario
     ganadorMinPareja = 50;      // puntaje mínimo de una pareja
     ganadorBonoPareja = 20;     // bonificación de pareja
+
+    // Parte 6: cámara de la Pi y autoajuste. Valores de partida de la calibración del 2026-11-30
+    // (láser rojo, escena oscura): shutter 10000, ganancia 8, AWB 1.6/1.4, saturación 1.5.
+    camFps = 50;
+    camShutter = 10000;
+    camGananciaDecimas = 80;
+    camAwbRojoCent = 160;
+    camAwbAzulCent = 140;
+    camSaturacionCent = 150;
+    autoAjuste = 1;
+    autoFondoObjetivo = 50;     // en la escena calibrada el fondo quedó en ~50-80 con el láser en ~150
+    autoFondoMax = 120;
+    autoPicoMin = 80;
+    autoPicoMax = 240;
+    autoMargenUmbral = 25;
+    autoUmbralMin = 30;
+    autoSaturadosMilesimas = 20; // 2 % de la imagen saturada
+    autoGananciaMax = 16;
+    autoShutterBase = 10000;
+    autoShutterMin = 100;
+    autoShutterMax = 20000;
+    autoCuadrosConfirmar = 10;
 }
 //----------------------------------------------------------------------------------
 // Función que carga los parámetros desde un archivo de texto (para ajustar en la Pi sin recompilar).
@@ -659,10 +977,12 @@ void Parametros::leerArchivo(string nombreArchivo)
     {
         while (getline(archivo, linea))
         {
+            if (!linea.empty() && linea.back() == '\r') linea.pop_back(); // archivos hechos en Windows
             if(indiceLinea % 2 == 0){
                 nombre = linea;               // línea par: nombre
             } else {
-                mapa[nombre] = stoi(linea);   // línea impar: valor
+                // línea impar: valor. Un valor que no es número se ignora (stoi tiraría excepción)
+                try { mapa[nombre] = stoi(linea); } catch (...) {}
             }
             indiceLinea++;
         }
@@ -685,6 +1005,7 @@ void Parametros::leerArchivo(string nombreArchivo)
     if(mapa.find("colorTamanoCuadrado") != mapa.end()) colorTamanoCuadrado = mapa["colorTamanoCuadrado"];
     if(mapa.find("colorSMin") != mapa.end()) colorSMin = mapa["colorSMin"];
     if(mapa.find("colorSMax") != mapa.end()) colorSMax = mapa["colorSMax"];
+    if(mapa.find("rojoMinPixeles") != mapa.end()) coloresLaser[0].minPixeles = mapa["rojoMinPixeles"];
     // Paso 5: puntaje
     if(mapa.find("puntajeColor") != mapa.end()) puntajeColor = mapa["puntajeColor"];
     if(mapa.find("puntajeColorExtra") != mapa.end()) puntajeColorExtra = mapa["puntajeColorExtra"];
@@ -698,6 +1019,26 @@ void Parametros::leerArchivo(string nombreArchivo)
     if(mapa.find("ganadorMinSolitario") != mapa.end()) ganadorMinSolitario = mapa["ganadorMinSolitario"];
     if(mapa.find("ganadorMinPareja") != mapa.end()) ganadorMinPareja = mapa["ganadorMinPareja"];
     if(mapa.find("ganadorBonoPareja") != mapa.end()) ganadorBonoPareja = mapa["ganadorBonoPareja"];
+    // Parte 6: cámara de la Pi y autoajuste
+    if(mapa.find("camFps") != mapa.end()) camFps = mapa["camFps"];
+    if(mapa.find("camShutter") != mapa.end()) camShutter = mapa["camShutter"];
+    if(mapa.find("camGananciaDecimas") != mapa.end()) camGananciaDecimas = mapa["camGananciaDecimas"];
+    if(mapa.find("camAwbRojoCent") != mapa.end()) camAwbRojoCent = mapa["camAwbRojoCent"];
+    if(mapa.find("camAwbAzulCent") != mapa.end()) camAwbAzulCent = mapa["camAwbAzulCent"];
+    if(mapa.find("camSaturacionCent") != mapa.end()) camSaturacionCent = mapa["camSaturacionCent"];
+    if(mapa.find("autoAjuste") != mapa.end()) autoAjuste = mapa["autoAjuste"];
+    if(mapa.find("autoFondoObjetivo") != mapa.end()) autoFondoObjetivo = mapa["autoFondoObjetivo"];
+    if(mapa.find("autoFondoMax") != mapa.end()) autoFondoMax = mapa["autoFondoMax"];
+    if(mapa.find("autoPicoMin") != mapa.end()) autoPicoMin = mapa["autoPicoMin"];
+    if(mapa.find("autoPicoMax") != mapa.end()) autoPicoMax = mapa["autoPicoMax"];
+    if(mapa.find("autoMargenUmbral") != mapa.end()) autoMargenUmbral = mapa["autoMargenUmbral"];
+    if(mapa.find("autoUmbralMin") != mapa.end()) autoUmbralMin = mapa["autoUmbralMin"];
+    if(mapa.find("autoSaturadosMilesimas") != mapa.end()) autoSaturadosMilesimas = mapa["autoSaturadosMilesimas"];
+    if(mapa.find("autoGananciaMax") != mapa.end()) autoGananciaMax = mapa["autoGananciaMax"];
+    if(mapa.find("autoShutterBase") != mapa.end()) autoShutterBase = mapa["autoShutterBase"];
+    if(mapa.find("autoShutterMin") != mapa.end()) autoShutterMin = mapa["autoShutterMin"];
+    if(mapa.find("autoShutterMax") != mapa.end()) autoShutterMax = mapa["autoShutterMax"];
+    if(mapa.find("autoCuadrosConfirmar") != mapa.end()) autoCuadrosConfirmar = mapa["autoCuadrosConfirmar"];
 }
 //----------------------------------------------------------------------------------
 // Función que guarda todos los parámetros actuales en un archivo de texto, con el mismo formato que
@@ -722,6 +1063,7 @@ void Parametros::escribirArchivo(string nombreArchivo)
     archivo << "colorTamanoCuadrado" << endl << colorTamanoCuadrado << endl;
     archivo << "colorSMin" << endl << colorSMin << endl;
     archivo << "colorSMax" << endl << colorSMax << endl;
+    archivo << "rojoMinPixeles" << endl << coloresLaser[0].minPixeles << endl;
     // Paso 5: puntaje
     archivo << "puntajeColor" << endl << puntajeColor << endl;
     archivo << "puntajeColorExtra" << endl << puntajeColorExtra << endl;
@@ -735,6 +1077,26 @@ void Parametros::escribirArchivo(string nombreArchivo)
     archivo << "ganadorMinSolitario" << endl << ganadorMinSolitario << endl;
     archivo << "ganadorMinPareja" << endl << ganadorMinPareja << endl;
     archivo << "ganadorBonoPareja" << endl << ganadorBonoPareja << endl;
+    // Parte 6: cámara de la Pi y autoajuste (camShutter y camGananciaDecimas = los actuales)
+    archivo << "camFps" << endl << camFps << endl;
+    archivo << "camShutter" << endl << camShutter << endl;
+    archivo << "camGananciaDecimas" << endl << camGananciaDecimas << endl;
+    archivo << "camAwbRojoCent" << endl << camAwbRojoCent << endl;
+    archivo << "camAwbAzulCent" << endl << camAwbAzulCent << endl;
+    archivo << "camSaturacionCent" << endl << camSaturacionCent << endl;
+    archivo << "autoAjuste" << endl << autoAjuste << endl;
+    archivo << "autoFondoObjetivo" << endl << autoFondoObjetivo << endl;
+    archivo << "autoFondoMax" << endl << autoFondoMax << endl;
+    archivo << "autoPicoMin" << endl << autoPicoMin << endl;
+    archivo << "autoPicoMax" << endl << autoPicoMax << endl;
+    archivo << "autoMargenUmbral" << endl << autoMargenUmbral << endl;
+    archivo << "autoUmbralMin" << endl << autoUmbralMin << endl;
+    archivo << "autoSaturadosMilesimas" << endl << autoSaturadosMilesimas << endl;
+    archivo << "autoGananciaMax" << endl << autoGananciaMax << endl;
+    archivo << "autoShutterBase" << endl << autoShutterBase << endl;
+    archivo << "autoShutterMin" << endl << autoShutterMin << endl;
+    archivo << "autoShutterMax" << endl << autoShutterMax << endl;
+    archivo << "autoCuadrosConfirmar" << endl << autoCuadrosConfirmar << endl;
 
     archivo.close();
 }

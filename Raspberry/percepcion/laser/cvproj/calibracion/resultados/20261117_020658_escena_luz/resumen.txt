@@ -1,0 +1,29 @@
+=== RESUMEN DE CALIBRACIÓN ===
+Prueba: 20261117_020658_escena_luz
+Cámara: ov5647  sensor: {'bit_depth': 10, 'output_size': (640, 480)}
+Pedido: {'shutter': 10000, 'gain': 1.0, 'awb': [1.6, 1.4], 'sat': 1.5, 'denoise': 'auto', 'fps': 50, 'sensor': '640x480'}
+
+--- Fondo (láser apagado) ---
+Brillo máx 26 | p99.9 13 | p99.99 15
+Manchas sobre umbral 230: máx 0 (0.0% de los cuadros)
+
+--- Láser encendido ---
+Cuadros 500 | fps real 50.08 | perdidos por la cámara 0
+Proceso por cuadro (ms): {'min': 3.98, 'p5': 4.04, 'p50': 4.77, 'p95': 6.16, 'max': 37.76}
+Detectable (estado ok): 0.0%  | ok y con halo rojo: 0.0%
+Estados: {'bajo_umbral': 500}  | saltos de posición: 0
+Rachas de pérdida: 1 | largo (cuadros) {'min': 500.0, 'p5': 500.0, 'p50': 500.0, 'p95': 500.0, 'max': 500.0}
+   ms entre inicios de pérdida: None
+Pico de brillo: {'min': 20.0, 'p5': 24.95, 'p50': 45.5, 'p95': 69.0, 'max': 87.0}
+Área (umbral): None
+Área a 50% del pico: {'min': 4.0, 'p5': 7.0, 'p50': 12.0, 'p95': 23.05, 'max': 377.0}
+Redondez: None
+Píxeles saturados en el punto: None
+Halo rojo (px): {'min': 0.0, 'p5': 0.0, 'p50': 31.0, 'p95': 44.0, 'max': 70.0}  | tono (0=rojo, <0 magenta, >0 naranjo): {'min': 13.0, 'p5': 40.0, 'p50': 50.0, 'p95': 60.0, 'max': 60.0}
+Fondo máx con láser: {'min': 18.0, 'p5': 21.0, 'p50': 24.0, 'p95': 27.0, 'max': 30.0}
+Manchas por cuadro: {'min': 0.0, 'p5': 0.0, 'p50': 0.0, 'p95': 0.0, 'max': 0.0}
+Metadatos: {'exp_us': {'min': 9969.0, 'p5': 9969.0, 'p50': 9969.0, 'p95': 9969.0, 'max': 9969.0}, 'gan_analog': {'min': 1.0, 'p5': 1.0, 'p50': 1.0, 'p95': 1.0, 'max': 1.0}, 'gan_digital': {'min': 1.0, 'p5': 1.0, 'p50': 1.0, 'p95': 1.0, 'max': 1.0}, 'awb_r': {'min': 1.6, 'p5': 1.6, 'p50': 1.6, 'p95': 1.6, 'max': 1.6}, 'awb_b': {'min': 1.4, 'p5': 1.4, 'p50': 1.4, 'p95': 1.4, 'max': 1.4}}
+Frecuencias dominantes: {'pico': [{'hz': 3.1, 'amplitud': 3.14}, {'hz': 6.21, 'amplitud': 2.65}, {'hz': 22.03, 'amplitud': 2.6}], 'area50': [{'hz': 0.1, 'amplitud': 4.26}, {'hz': 8.81, 'amplitud': 0.91}, {'hz': 12.02, 'amplitud': 0.8}], 'halo': [{'hz': 14.82, 'amplitud': 3.19}, {'hz': 0.1, 'amplitud': 3.02}, {'hz': 14.92, 'amplitud': 2.69}]}
+
+--- Sugerencias (punto de partida) ---
+  umbralGrisMin: SIN MARGEN: el fondo llega a 26 y el láser baja a 24.95 en el 5% de los cuadros

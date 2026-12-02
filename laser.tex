@@ -1,0 +1,1317 @@
+% =====================================================================
+%  El detector de puntero laser, explicado con calma
+%  Compilar:  pdflatex laser.tex   (dos veces, por el indice)
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noshorthands,es-tabla]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{pifont}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,calc,fit,backgrounds}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=azul,urlcolor=azul}
+
+% ---------- Colores ----------
+\definecolor{azul}{HTML}{1F5FA8}
+\definecolor{rojo}{HTML}{C62828}
+\definecolor{verde}{HTML}{2E7D32}
+\definecolor{ambar}{HTML}{B26A00}
+\definecolor{gris}{HTML}{5F6368}
+\definecolor{fondo}{HTML}{F4F6F8}
+
+% ---------- Cajas ----------
+\newtcolorbox{idea}[1][]{enhanced,breakable,colback=azul!5,colframe=azul,
+  fonttitle=\bfseries,title={#1},arc=2mm,boxrule=0.8pt}
+\newtcolorbox{ojo}[1][]{enhanced,breakable,colback=rojo!5,colframe=rojo,
+  fonttitle=\bfseries,title={#1},arc=2mm,boxrule=0.8pt}
+\newtcolorbox{analogia}[1][]{enhanced,breakable,colback=verde!5,colframe=verde,
+  fonttitle=\bfseries,title={#1},arc=2mm,boxrule=0.8pt}
+\newtcolorbox{ejemplo}[1][]{enhanced,breakable,colback=ambar!6,colframe=ambar,
+  fonttitle=\bfseries,title={#1},arc=2mm,boxrule=0.8pt}
+
+% ---------- Codigo ----------
+\lstset{
+  language=C++, basicstyle=\ttfamily\small, keywordstyle=\color{azul}\bfseries,
+  commentstyle=\color{gris}\itshape, stringstyle=\color{verde},
+  backgroundcolor=\color{fondo}, frame=single, rulecolor=\color{gris!40},
+  breaklines=true, columns=fullflexible, showstringspaces=false,
+  numbers=left, numberstyle=\tiny\color{gris}, xleftmargin=1.5em,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ñ}{{\~n}}1
+           {Á}{{\'A}}1 {É}{{\'E}}1 {¿}{{?`}}1 {µ}{{$\mu$}}1
+}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\archivo}[1]{\textcolor{azul}{\texttt{\small #1}}}
+\newcommand{\us}{\,$\mu$s}
+\emergencystretch=3em
+
+% ---------- Estilos TikZ ----------
+\tikzset{
+  paso/.style={draw=azul,fill=azul!8,rounded corners=3pt,thick,
+    minimum width=3.4cm,minimum height=1cm,align=center,font=\small},
+  pasoR/.style={paso,draw=rojo,fill=rojo!8},
+  pasoV/.style={paso,draw=verde,fill=verde!8},
+  pasoA/.style={paso,draw=ambar,fill=ambar!10},
+  decision/.style={diamond,aspect=2.2,draw=ambar,fill=ambar!10,thick,
+    align=center,font=\small,inner sep=1pt},
+  flecha/.style={-{Stealth[length=2.6mm]},thick,gris},
+  nota/.style={font=\footnotesize\itshape,text=gris,align=left}
+}
+
+\title{\textbf{El detector de puntero láser, explicado con calma}\\[4pt]
+  \large Cómo encuentra la torreta un punto de luz en la imagen,\\
+  cómo se calibra sola, y qué hace cada pieza del código}
+\author{Capstone G1 2026-2 \quad·\quad \texttt{Raspberry/percepcion/laser/cvproj}}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Este documento cuenta, de principio a fin, cómo un programa mira una foto y dice
+``el láser está \emph{aquí}''. Partimos de la idea física (por qué un láser se ve como se ve),
+pasamos por dónde encaja el detector dentro de la torreta y recorremos paso a paso
+\archivo{detector.cpp}: nuestra versión, traducida y corregida, de \textbf{CVproj}
+(James Mare, 2016), adaptada a un láser rojo y a la Pi Camera. La parte más larga es la
+\textbf{calibración}: cómo medimos la cámara con \archivo{calibrar\_camara.py} y cómo el
+\textbf{autoajuste} mueve el umbral, el shutter y la ganancia en cada cuadro para que el detector
+siga funcionando cuando cambia la luz. No hace falta saber visión computacional para leerlo.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{La idea en una frase}
+% =====================================================================
+
+\begin{analogia}[Buscar una luciérnaga]
+Imagina que buscas una luciérnaga en un patio de noche. No miras cada hoja: \textbf{entrecierras
+los ojos} hasta que solo ves lo que brilla, y después te preguntas por cada chispa
+\emph{``¿esto tiene el color, el tamaño y la forma de una luciérnaga?''}. La que mejor cumple, gana.
+\end{analogia}
+
+El detector hace exactamente eso:
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Entrecerrar los ojos}: quedarse solo con los píxeles muy brillantes.
+  \item \textbf{Juntar las chispas}: agrupar los píxeles brillantes en manchas (``candidatos'').
+  \item \textbf{Interrogar a cada candidato}: ¿tiene color de láser alrededor? ¿tiene el tamaño
+        esperado? ¿es redondo?
+  \item \textbf{Elegir al ganador}: el candidato con mejor puntaje, si supera un mínimo.
+\end{enumerate}
+
+Y, como la luz de la sala cambia, hay un quinto paso que corre en segundo plano:
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt,start=5]
+  \item \textbf{Ajustar la vista}: decidir qué tanto ``entrecerrar los ojos'' (el umbral) y qué
+        tanta luz deja entrar la cámara (shutter y ganancia) para el cuadro siguiente.
+\end{enumerate}
+
+Todo lo demás del documento es el detalle de estos cinco pasos.
+
+% =====================================================================
+\section{Un poco de física: por qué el láser se ve blanco}\label{sec:fisica}
+% =====================================================================
+
+Uno pensaría que un láser rojo se ve rojo en la cámara. No siempre es así: el láser concentra
+mucha luz en muy pocos píxeles y el sensor puede \textbf{saturarse}. Cuando un píxel recibe más luz
+de la que puede medir, sus tres canales (rojo, verde y azul) se van al máximo, $255$, y el
+resultado es \textbf{blanco}. Solo en el borde del punto, donde llega menos luz, se conserva el color.
+
+\begin{center}
+\begin{tikzpicture}
+  \shade[inner color=rojo!70,outer color=white] (0,0) circle (1.6);
+  \fill[white] (0,0) circle (0.55);
+  \draw[gris,thin] (0,0) circle (0.55);
+  \draw[gris,thin,dashed] (0,0) circle (1.25);
+  \node[font=\small] at (0,0) {núcleo};
+  \draw[flecha] (2.0,0.9) node[right,font=\small,align=left]
+     {\textbf{Núcleo brillante} (a veces saturado: blanco)\\$\max(R,G,B)$ alto} -- (0.45,0.25);
+  \draw[flecha] (2.0,-0.9) node[right,font=\small,align=left]
+     {\textbf{Halo}: aquí sí se ve el color\\$R \gg G, B$} -- (1.0,-0.55);
+\end{tikzpicture}
+\end{center}
+
+De aquí salen las dos ideas clave de todo detector de láser:
+
+\begin{idea}[Las dos pistas que delatan al láser]
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{Un núcleo muy brillante}. Una pared roja no lo tiene.
+  \item \textbf{Un halo del color del láser} justo alrededor. Una ampolleta o un reflejo blanco no lo tiene.
+\end{itemize}
+Exigir \emph{las dos cosas a la vez} es lo que separa al láser de casi todo lo demás.
+\end{idea}
+
+\paragraph{Exposición fija, no automática.} Si la cámara decide sola cuánta luz captar
+(exposición automática), se ``acostumbra'' a la escena: en una sala oscura sube la ganancia hasta
+que el láser se satura y pierde el halo, y en una sala clara la baja hasta que el láser casi
+desaparece. Por eso en la Pi la cámara se abre con \textbf{shutter, ganancia y balance de blancos
+fijos} (con \code{rpicam-vid}, sección~\ref{sec:pi}), y quien los mueve es \emph{nuestro}
+autoajuste (sección~\ref{sec:autoajuste}), que sabe qué le conviene al láser y no a una foto bonita.
+
+\begin{ojo}[Lo que aprendimos midiendo]
+La idea de CVproj era ``exposición muy corta: la escena oscura y el láser brillando''. Con la Pi
+Camera v1.3 (OV5647) y nuestro puntero rojo eso \textbf{no alcanzó}: con shutter de $10$\,ms y
+ganancia $1$ el láser llegaba a un brillo de apenas $\approx 45$ (de $255$) y el fondo a $26$, sin
+margen para separarlos. Hubo que subir la ganancia a $8$ (sección~\ref{sec:calib-offline}).
+\end{ojo}
+
+% =====================================================================
+\section{Dónde vive el detector dentro de la torreta}
+% =====================================================================
+
+Antes de meternos al detector, conviene ver el cuadro completo. La torreta es un lazo cerrado:
+la cámara mira, la percepción dice dónde está el blanco, el filtro de Kalman suaviza y predice, y
+el control mueve los motores.
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.55cm and 1.5cm,
+    every node/.append style={minimum width=2.8cm}]
+  \node[pasoA] (cam) {Cámara\\\footnotesize Pi Camera v1.3};
+  \node[paso,right=of cam] (perc) {Percepción\\\footnotesize \code{Perfil::procesar()}};
+  \node[pasoV,right=of perc] (kal) {Kalman\\\footnotesize suaviza y predice};
+  \node[pasoR,below=1.1cm of kal] (ctrl) {Control\\\footnotesize ESP32 + motores};
+  \node[pasoA,below=1.1cm of cam] (mundo) {Torreta gira\\\footnotesize la escena se corre};
+
+  \draw[flecha] (cam) -- node[above,font=\footnotesize]{\code{Cuadro}} (perc);
+  \draw[flecha] (perc) -- node[above,font=\footnotesize]{\code{Medicion}} (kal);
+  \draw[flecha] (kal) -- node[right,font=\footnotesize]{ángulos} (ctrl);
+  \draw[flecha] (ctrl) -- (mundo);
+  \draw[flecha] (mundo) -- (cam);
+  \draw[flecha,dashed,azul] (kal.north) to[bend right=35]
+      node[above,font=\footnotesize]{\code{Pista} (dónde debería estar)} (perc.north);
+
+  \begin{scope}[on background layer]
+    \node[draw=rojo,dashed,rounded corners,fit=(perc),inner sep=6pt,
+      label={[font=\footnotesize\bfseries,text=rojo]below:aquí va el detector}] {};
+  \end{scope}
+\end{tikzpicture}
+\end{center}
+
+Las piezas que conectan todo están en \archivo{percepcion/percepcion.hpp} del programa de la torreta:
+
+\begin{center}
+\begin{tabular}{>{\ttfamily}l p{10.5cm}}
+\toprule
+\textrm{\textbf{Estructura}} & \textbf{Qué lleva} \\
+\midrule
+Cuadro   & La imagen BGR, su número correlativo y cuánto se movió la torreta desde el cuadro anterior. \\
+Pista    & Lo que el Kalman \emph{cree}: el píxel predicho y un radio de búsqueda. \\
+Medicion & Lo que la percepción entrega: el píxel medido $z$, su incertidumbre $\sigma$ y si es un enganche nuevo. \\
+Perfil   & La ``interfaz'': cualquier detector (láser, avión rojo, recuadro del usuario) implementa \code{procesar()}. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{idea}[La regla del juego]
+El detector \textbf{no mueve motores ni decide nada del control}: solo responde, cuadro a cuadro,
+\emph{``el láser está en el píxel $z$''}. Si no lo ve, lo dice (\code{esLaser = false}) y el
+Kalman sigue con su predicción.
+\end{idea}
+
+El detector se puede usar de dos maneras:
+
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Solo}, con \archivo{main.cpp}: abre su propia cámara (\code{abrirFuente}), procesa
+        con \code{procesarFrame()} y muestra ventanas con barras para ajustar parámetros. Es el
+        banco de pruebas.
+  \item \textbf{Dentro de la torreta}, como perfil \code{cvproj}: la torreta captura los cuadros y
+        llama a \code{procesarImagen(bgr)}, que hace los pasos 1 a 6 sin tocar la imagen. Los
+        parámetros se leen de \archivo{config/cvproj.txt}. El perfil \code{laser} anterior, con el
+        \code{SpotTracker} basado en CFAR (\archivo{Raspberry/seguidores/}), sigue disponible para
+        comparar.
+\end{itemize}
+
+\begin{ojo}[Quién maneja la cámara cambia qué se autoajusta]
+El autoajuste solo puede cambiar shutter y ganancia si \emph{el detector} abrió la cámara
+(\code{controlaCamara()} devuelve \code{true}). Dentro de la torreta la cámara la abre la torreta
+(con las opciones de \code{laser.camara}), así que ahí el autoajuste solo mueve el \textbf{umbral}.
+\end{ojo}
+
+% =====================================================================
+\section{El flujo, de un vistazo}\label{sec:flujo}
+% =====================================================================
+
+Toda la acción ocurre en \code{DetectorLaser::procesarImagen()} (\archivo{detector.cpp}). Lee como
+una receta:
+
+\begin{lstlisting}
+Candidato DetectorLaser::procesarImagen(const Mat &bgr)
+{
+    frame_color = bgr.clone();                 // 0. copia (reescalada a 640 px si hace falta)
+    candidatos_.clear();
+    frame_procesado = frame_color.clone();
+    umbralizar(&frame_procesado);              // 1. entrecerrar los ojos
+    frame_bin = frame_procesado.clone();       //    (máscara sin morfología: tamaño real)
+    aplicarMorfologia(&frame_procesado);       // 2. limpiar y unir manchas
+    buscarCandidatos(&frame_procesado, &frame_bin, &candidatos_); // 3. armar candidatos
+    evaluarCandidatos(&candidatos_);           // 4. color + 5. puntaje
+    ganador_ = elegirGanador(&candidatos_);    // 6. ganador
+    autoajustar();                             // parte 6: umbral y cámara para el próximo cuadro
+    return ganador_;
+}
+\end{lstlisting}
+{\footnotesize\color{gris}(Versión resumida. \code{procesarFrame()} es lo mismo, pero antes lee el
+cuadro de la cámara, y después dibuja el resultado: paso 7.)}
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.45cm]
+  \node[pasoA] (s0) {\textbf{0. Leer cuadro}\\\footnotesize\code{leerFrame}};
+  \node[paso,below=of s0] (s1) {\textbf{1. Umbral de brillo}\\\footnotesize\code{umbralizar}};
+  \node[paso,below=of s1] (s2) {\textbf{2. Morfología}\\\footnotesize\code{aplicarMorfologia}};
+  \node[paso,below=of s2] (s3) {\textbf{3. Candidatos}\\\footnotesize\code{buscarCandidatos}};
+  \node[pasoV,below=of s3] (s4) {\textbf{4. ¿Tiene halo de color?}\\\footnotesize\code{contarColor}};
+  \node[pasoV,below=of s4] (s5) {\textbf{5. Puntaje}\\\footnotesize\code{calcularPuntajes}};
+  \node[pasoR,below=of s5] (s6) {\textbf{6. Elegir ganador}\\\footnotesize\code{elegirGanador}};
+  \node[pasoA,below=of s6] (s7) {\textbf{Autoajuste}\\\footnotesize\code{autoajustar}};
+  \foreach \a/\b in {s0/s1,s1/s2,s2/s3,s3/s4,s4/s5,s5/s6,s6/s7} \draw[flecha] (\a) -- (\b);
+  \coordinate (vuelta) at ($(s4.east)+(0.35,0)$);
+  \draw[flecha,dashed,ambar] (s7.east) -- (s7.east -| vuelta) |- (s1.east);
+  \node[nota,text=ambar,right=2.3cm of s7] {umbral, shutter y ganancia\\para el cuadro siguiente};
+
+  \node[nota,right=2.3cm of s0] {imagen en color (BGR), 640 px de ancho};
+  \node[nota,right=2.3cm of s2] {manchas un poco más gordas};
+  \node[nota,right=2.3cm of s3] {lista de \code{Candidato}:\\posición, área, círculo};
+  \node[nota,right=2.3cm of s4] {cada candidato sabe qué color\\de halo tiene y cuánto};
+  \node[nota,right=2.3cm of s5] {cada candidato tiene\\un número: \code{puntaje}};
+  \node[nota,right=2.3cm of s6] {un solo \code{Candidato}\\(o ninguno)};
+
+  \draw[thick,azul] ($(s1.west)+(-0.3,0.5)$) -- ($(s3.west)+(-0.3,-0.5)$)
+    node[midway,left,font=\footnotesize,text=azul,align=right] {¿dónde\\brilla?};
+  \draw[thick,verde] ($(s4.west)+(-0.3,0.5)$) -- ($(s6.west)+(-0.3,-0.5)$)
+    node[midway,left,font=\footnotesize,text=verde,align=right] {¿es\\láser?};
+\end{tikzpicture}
+\end{center}
+
+Los pasos 1–3 responden \emph{``¿dónde hay algo brillante?''}, los pasos 4–6 responden
+\emph{``¿cuál de esas cosas brillantes es el láser?''} y el autoajuste prepara el cuadro siguiente.
+
+% =====================================================================
+\section{Paso a paso}\label{sec:pasos}
+% =====================================================================
+
+\subsection{Paso 0 --- Leer el cuadro}\label{sec:pi}
+
+\code{leerFrame()} saca un cuadro de una de tres fuentes (\code{FUENTE\_FRAME}): cámara, video o
+imagen fija. Todo se trabaja a \textbf{640 px de ancho} (\code{ANCHO\_TRABAJO}); si la fuente entrega
+otro tamaño, se reescala con la misma escala en ancho y alto (un punto redondo estirado se vería
+ovalado y perdería puntos de redondez).
+
+En la Raspberry, si existe \code{rpicam-vid}, la cámara se abre con él y no con
+\code{cv::VideoCapture}, porque \code{VideoCapture} no puede fijar shutter, ganancia ni balance de
+blancos en la pila \emph{libcamera}. \code{abrirCamaraPi()} lanza:
+
+\begin{lstlisting}[language=bash,numbers=none]
+rpicam-vid -n -t 0 --codec yuv420 --flush --width 640 --height 480 --framerate 50
+           --shutter 10000 --gain 8.00 --awbgains 1.60,1.40 --saturation 1.50
+           --denoise auto -o -
+\end{lstlisting}
+
+y lee su salida como un archivo: cada cuadro son $640\cdot480\cdot1{,}5$ bytes en YUV420, que se
+pasan a BGR. Al abrir se botan $2$ cuadros (\code{CUADROS\_DESCARTE}) mientras la cámara aplica los
+controles.
+
+\begin{ojo}[rpicam-vid no acepta cambios en marcha]
+Para cambiar shutter o ganancia hay que \textbf{cerrar y volver a abrir} \code{rpicam-vid}, y en eso
+se pierden algunos cuadros. Por eso el autoajuste cambia la cámara lo menos posible
+(sección~\ref{sec:cam-cuando}).
+\end{ojo}
+
+\subsection{Paso 1 --- Umbral de brillo: entrecerrar los ojos}\label{sec:umbral}
+
+\begin{lstlisting}
+void DetectorLaser::umbralizar(Mat *frame)
+{
+    vector<Mat> canales;
+    split(*frame, canales);
+    brillo_ = max(max(canales[0], canales[1]), canales[2]);   // brillo = canal más alto
+    threshold(brillo_, *frame, gParametros.umbralGrisMin, gParametros.valorBinario, THRESH_BINARY);
+}
+\end{lstlisting}
+
+El ``brillo'' de cada píxel es su \textbf{canal más alto}, $\max(B,G,R)$, y no el gris. La razón:
+el gris pondera el rojo con apenas un $30\%$, así que un punto rojo intenso ($R = 200$,
+$G = B = 40$) daría un gris de $\approx 88$ y no pasaría el umbral, mientras que su máximo es $200$.
+Después, todo píxel con brillo mayor que \code{umbralGrisMin} se vuelve blanco y el resto, negro.
+
+\begin{center}
+\begin{tikzpicture}[scale=0.42]
+  \foreach \x/\y/\v in {0/0/20,1/0/30,2/0/25,3/0/40,4/0/35,
+                        0/1/30,1/1/60,2/1/140,3/1/150,4/1/45,
+                        0/2/25,1/2/135,2/2/190,3/2/148,4/2/40,
+                        0/3/35,1/3/50,2/3/138,3/3/70,4/3/30,
+                        0/4/20,1/4/30,2/4/45,3/4/35,4/4/25}{
+     \pgfmathsetmacro{\c}{100-\v/2.55}
+     \fill[black!\c] (\x,\y) rectangle ++(1,1);
+     \node[font=\tiny,text=\ifnum\v>128 black\else white\fi] at (\x+0.5,\y+0.5) {\v};
+  }
+  \draw[gris] (0,0) grid (5,5);
+  \node[font=\small] at (2.5,-0.8) {brillo};
+  \draw[flecha] (5.7,2.5) -- node[above,font=\footnotesize]{$>105$?} (8.3,2.5);
+  \foreach \x/\y/\b in {0/0/0,1/0/0,2/0/0,3/0/0,4/0/0,
+                        0/1/0,1/1/0,2/1/1,3/1/1,4/1/0,
+                        0/2/0,1/2/1,2/2/1,3/2/1,4/2/0,
+                        0/3/0,1/3/0,2/3/1,3/3/0,4/3/0,
+                        0/4/0,1/4/0,2/4/0,3/4/0,4/4/0}{
+     \ifnum\b=1 \fill[white] (\x+9,\y) rectangle ++(1,1);
+     \else \fill[black] (\x+9,\y) rectangle ++(1,1); \fi
+  }
+  \draw[gris] (9,0) grid (14,5);
+  \node[font=\small] at (11.5,-0.8) {binaria};
+\end{tikzpicture}
+\end{center}
+
+\begin{idea}[El umbral no es un número fijo]
+El umbral correcto depende de la luz de la sala y de la exposición de la cámara. Con la cámara
+calibrada en sala oscura quedó en $105$; con mucha luz tiene que subir. Con el autoajuste activo,
+\code{umbralGrisMin} lo escribe el propio detector en cada cuadro
+(sección~\ref{sec:auto-umbral}). La imagen \code{brillo\_} se guarda justamente para eso.
+\end{idea}
+
+\subsection{Paso 2 --- Morfología: limpiar y engordar}
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Erosión}: ``lija'' los bordes de cada mancha. Un píxel blanco aislado desaparece.
+  \item \textbf{Dilatación}: ``infla'' las manchas. Si el láser salió partido en dos pedacitos
+        muy juntos, se vuelven a unir en una sola mancha.
+\end{itemize}
+
+Por defecto la erosión no se hace (\code{erosionIteraciones = 0}: un núcleo de $2\times2$ píxeles
+desaparecería) y la dilatación se hace $2$ veces con un cuadrado de $2\times2$.
+
+\begin{ojo}[La morfología solo sirve para agrupar, no para medir]
+Antes de la morfología se guarda una copia de la máscara (\code{frame\_bin}). La máscara dilatada
+dice \emph{qué píxeles van juntos}; la copia sin dilatar dice \emph{cuánto mide de verdad} el punto.
+Si se midiera sobre la dilatada, un punto de $12$ píxeles se vería de $\approx 30$ y perdería los
+puntos de tamaño.
+\end{ojo}
+
+\subsection{Paso 3 --- Candidatos: ponerle nombre a cada mancha}
+
+\code{buscarCandidatos()} etiqueta las manchas con \code{connectedComponentsWithStats} (más rápido
+que \code{findContours}, y entrega la caja de cada mancha directo). Para cada mancha toma solo los
+píxeles que eran brillantes antes de dilatar y calcula:
+
+\begin{center}
+\begin{tabular}{>{\ttfamily}l p{9.5cm}}
+\toprule
+\textrm{\textbf{Campo de} \code{Candidato}} & \textbf{Qué es} \\
+\midrule
+x, y            & Centro de la mancha, con momentos: $x = m_{10}/m_{00}$ (fracción de píxel). \\
+area            & Píxeles brillantes reales ($m_{00}$, sin morfología). \\
+areaCirculoMin  & Área del círculo más chico que la encierra (radio $+0{,}5$\,px). Mide redondez. \\
+nivelColor, idColor & (paso 4) cuánto halo tiene y de qué color (y \code{conteoColor}, cuántos píxeles). \\
+puntaje         & (paso 5) el puntaje final, en \code{float}. \\
+idPareja        & (paso 5) con quién forma pareja, o $-1$. \\
+esLaser         & (paso 6) \code{true} si ganó. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Solo se aceptan manchas con área entre \code{candAreaMin} y \code{candAreaMax}. Además, si hay
+\code{candMaxObjetos} manchas o más, la imagen se considera demasiado ruidosa y no se arma ningún
+candidato (el autoajuste reacciona a eso subiendo el umbral rápido).
+
+\begin{analogia}[La fila de sospechosos]
+Al final del paso 3 tenemos una \emph{fila de sospechosos}: cada mancha brillante con su ficha
+(dónde está, cuánto mide, qué forma tiene). Todavía nadie es culpable; ahora viene el interrogatorio.
+\end{analogia}
+
+\subsection{Paso 4 --- ¿Tiene halo de color?}
+
+\code{contarColor()} toma un cuadrado de $2\cdot$\code{colorTamanoCuadrado} de lado alrededor de cada
+candidato, sobre la imagen \emph{original en color}, lo pasa a \textbf{HSV} y cuenta cuántos
+píxeles caen en el rango de tono de cada color de láser, con saturación entre \code{colorSMin} y
+\code{colorSMax}. Si el cuadrado se sale de la imagen, se salta \emph{solo} ese candidato.
+
+\begin{idea}[¿Qué es HSV?]
+Es otra forma de describir un color, más parecida a cómo hablamos:
+\textbf{H} (tono: ¿qué color es?), \textbf{S} (saturación: ¿qué tan intenso, o qué tan ``deslavado''?)
+y \textbf{V} (valor: ¿qué tan claro?). En OpenCV el tono va de $0$ a $180$:
+rojo $\approx 0$ (y también $\approx 180$), verde $\approx 60$, azul $\approx 120$.
+El núcleo saturado es blanco ($S \approx 0$), así que no cuenta como halo: solo cuenta el borde.
+\end{idea}
+
+\begin{center}
+\begin{tikzpicture}[scale=0.9]
+  \shade[left color=red,right color=yellow] (0,0) rectangle (1.5,0.5);
+  \shade[left color=yellow,right color=green] (1.5,0) rectangle (3,0.5);
+  \shade[left color=green,right color=cyan] (3,0) rectangle (4.5,0.5);
+  \shade[left color=cyan,right color=blue] (4.5,0) rectangle (6,0.5);
+  \shade[left color=blue,right color=magenta] (6,0) rectangle (7.5,0.5);
+  \shade[left color=magenta,right color=red] (7.5,0) rectangle (9,0.5);
+  \foreach \h in {0,30,60,90,120,150,180}{
+    \draw (\h/20,0) -- ++(0,-0.12) node[below,font=\scriptsize]{\h};}
+  \draw[rojo,ultra thick] (0,0.65) -- (10/20,0.65);
+  \draw[rojo,ultra thick] (170/20,0.65) -- (9,0.65);
+  \draw[verde,ultra thick] (40/20,0.65) -- node[above,font=\footnotesize,text=verde] {verde} (75/20,0.65);
+  \draw[azul,ultra thick] (100/20,0.65) -- node[above,font=\footnotesize,text=azul] {azul} (130/20,0.65);
+  \node[font=\footnotesize,text=rojo,align=center] at (4.5,-1.15)
+    {rojo: $H\in[0,10]\ \cup\ [170,180]$ \ (¡dos rangos, porque ``da la vuelta''!)};
+\end{tikzpicture}
+\end{center}
+
+\paragraph{Varios colores, con preferencia por el rojo.} CVproj solo buscaba verde. Nuestra versión
+prueba cada color de \code{gParametros.coloresLaser} y se queda con el de mayor \textbf{nivel}:
+\[
+  \text{nivelColor} = \frac{\text{píxeles de halo de ese color}}{\text{minPixeles de ese color}}.
+\]
+Un nivel $\geq 1$ significa ``tiene halo''. Como el rojo pide $10$ píxeles y el verde y el azul
+$20$, a igual halo el rojo saca el doble de nivel: los otros colores solo ganan si su halo es
+claramente mejor. Los rangos de verde y azul son de referencia; solo el rojo está calibrado.
+
+\subsection{Paso 5 --- El puntaje: el interrogatorio}
+
+\code{calcularPuntajes()} le suma puntos a cada candidato según tres preguntas. Con los pesos de
+\archivo{parametros\_interior.txt}:
+
+\begin{center}
+\renewcommand{\arraystretch}{1.6}
+\begin{tabular}{l l c}
+\toprule
+\textbf{Pregunta} & \textbf{Puntos que suma} & \textbf{Máx.} \\
+\midrule
+¿Tiene color? &
+  $15 + 30\cdot\min\!\left(\dfrac{\text{nivelColor}}{3},\,1\right)$ \quad solo si nivelColor $> 1$ & $45$ \\
+¿Tamaño esperado? &
+  $30\cdot\left(1 - \min\!\left(\dfrac{|\text{área} - 12|}{30},\,1\right)\right)$ & $30$ \\
+¿Es redondo? &
+  $30\cdot\min\!\left(\dfrac{\text{área}}{\text{área del círculo mínimo}},\,1\right)$ & $30$ \\
+\midrule
+& \textbf{Total posible} & $\mathbf{105}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{idea}[La observación más importante del paso 5]
+Para ganar, un solitario necesita superar \code{ganadorMinSolitario} $= 63$.
+Pero tamaño y redondez juntos suman \textbf{como máximo $30 + 30 = 60$}. O sea:
+\begin{center}
+\emph{sin halo de color, ningún candidato puede ganar.}
+\end{center}
+Es la regla ``núcleo brillante \textbf{y} halo de color'' de la sección~\ref{sec:fisica}, escrita
+como suma de puntos.
+\end{idea}
+
+\begin{ojo}[Esto depende del archivo de parámetros]
+Los valores por defecto del constructor (\code{Parametros()}) son \code{puntajeColor = 10} y
+\code{ganadorMinSolitario = 50}. Con ellos, $60 > 50$: un reflejo blanco del tamaño y forma
+correctos \textbf{sí puede ganar sin color}. Si el detector arranca sin encontrar
+\archivo{parametros\_interior.txt} (o \archivo{config/cvproj.txt} en la torreta), pierde esta
+protección. Conviene subir el defecto a $63$.
+\end{ojo}
+
+\begin{ejemplo}[Tres sospechosos, números reales a 640$\times$480]
+Supongamos que tras el paso 4 hay tres candidatos:
+
+\medskip
+\begin{tabular}{l c c c}
+\toprule
+& \textbf{A: el láser} & \textbf{B: una lámpara} & \textbf{C: reflejo blanco} \\
+\midrule
+área (px)              & 12 & 38 & 10 \\
+área del círculo mín.  & 18 & 44 & 13 \\
+halo rojo (px)         & 25 & 4  & 6 \\
+nivelColor             & $2{,}5$ & $0{,}4$ & $0{,}6$ \\
+\midrule
+color                  & $15 + 30\cdot\frac{2{,}5}{3} = 40{,}0$ & $0$ & $0$ \\
+tamaño                 & $30\,(1-\frac{0}{30}) = 30{,}0$ & $30\,(1-\frac{26}{30}) = 4{,}0$ & $30\,(1-\frac{2}{30}) = 28{,}0$ \\
+redondez               & $30\cdot\frac{12}{18} = 20{,}0$ & $30\cdot\frac{38}{44} = 25{,}9$ & $30\cdot\frac{10}{13} = 23{,}1$ \\
+\midrule
+\textbf{puntaje}       & $\mathbf{90{,}0}$ \textcolor{verde}{\ding{51}} & $\mathbf{29{,}9}$ & $\mathbf{51{,}1}$ \\
+\bottomrule
+\end{tabular}
+
+\medskip
+\textbf{A} gana con holgura. \textbf{B} es grande y no tiene color. \textbf{C} tiene el tamaño y la
+forma correctos, pero sin halo rojo no llega a $63$. (Con el mínimo por defecto de $50$, C
+\emph{sí} habría ganado si A no estuviera: el problema del recuadro anterior.) La redondez de A,
+$0{,}66$, es la que se midió en la Pi: un punto de $12$ píxeles nunca es un círculo perfecto.
+\end{ejemplo}
+
+\paragraph{Parejas.} El mismo paso busca candidatos que estén a entre \code{parejaDistMin} y
+\code{parejaDistMax} píxeles uno del otro ($12$ y $40$) y los marca como \textbf{pareja}: el láser a
+veces aparece como dos manchas cercanas (el punto y su reflejo, o el punto partido). Una pareja
+recibe como puntaje el \emph{promedio} de los dos más una bonificación de $20$
+(\code{ganadorBonoPareja}).
+
+\subsection{Paso 6 --- Elegir al ganador}
+
+\code{elegirGanador()} recorre la lista y se queda con:
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item el mejor \textbf{solitario} con puntaje $> 63$, y
+  \item la mejor \textbf{pareja} con puntaje $> 50$; de ella, el miembro con mejor puntaje propio
+        (el punto, no su reflejo).
+\end{itemize}
+Si solo hay uno de los dos, gana ese. Si hay ambos, gana el de mayor puntaje. Si no hay ninguno,
+se devuelve un \code{Candidato} vacío con \code{esLaser = false}: ``en este cuadro no vi el láser''.
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.6cm and 0.9cm]
+  \node[paso] (lista) {Lista de candidatos\\con puntaje};
+  \node[decision,below left=0.7cm and -0.6cm of lista] (sol) {¿solitario\\$>63$?};
+  \node[decision,below right=0.7cm and -0.6cm of lista] (par) {¿pareja\\$>50$?};
+  \node[decision,below=2.3cm of lista] (ambos) {¿hay\\ambos?};
+  \node[pasoV,below left=0.6cm and 0.2cm of ambos] (g1) {gana el\\de mayor puntaje};
+  \node[pasoV,below right=0.6cm and 0.2cm of ambos] (g2) {gana el\\único que hay};
+  \node[pasoR,below=1.9cm of ambos] (nada) {\code{esLaser = false}\\``no lo vi''};
+  \draw[flecha] (lista) -- (sol); \draw[flecha] (lista) -- (par);
+  \draw[flecha] (sol) -- (ambos); \draw[flecha] (par) -- (ambos);
+  \draw[flecha] (ambos) -- node[left,font=\footnotesize]{sí} (g1);
+  \draw[flecha] (ambos) -- node[right,font=\footnotesize]{solo uno} (g2);
+  \draw[flecha] (ambos) -- node[right,font=\footnotesize]{ninguno} (nada);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Paso 7 --- Dibujar}
+
+\code{dibujarResultado()} pinta un punto rojo en cada candidato con su puntaje y el color de halo
+que ganó, una línea entre las parejas y un círculo verde alrededor del ganador. En la esquina
+superior izquierda escribe el estado del autoajuste:
+\code{umbral 105 | shutter 10000 us | ganancia 8.0 | auto on}. \code{dibujar()} hace lo mismo sobre
+la imagen de la torreta y agrega una miniatura de la máscara de brillo. No afecta la detección: es
+para que una persona vea qué está pensando el programa.
+
+% =====================================================================
+\section{Calibración: que el detector se ajuste a la luz}\label{sec:calibracion}
+% =====================================================================
+
+Casi todos los parámetros del detector (áreas, pesos, rangos de color) dependen del láser y de la
+óptica, y se fijan una vez. Pero \textbf{cuatro números dependen de la luz de la sala} y no pueden
+quedar fijos:
+
+\begin{center}
+\begin{tabular}{l p{10.5cm}}
+\toprule
+\textbf{Qué} & \textbf{Por qué depende de la luz} \\
+\midrule
+Umbral de brillo & Tiene que quedar \emph{sobre} el fondo más brillante y \emph{bajo} el láser. Si se
+  enciende una lámpara, el fondo sube. \\
+Shutter          & Cuánto tiempo capta luz el sensor. Más largo = todo más brillante (y franjas si es
+  más corto que el parpadeo de las luces). \\
+Ganancia         & Cuánto se amplifica la señal. Más ganancia = todo más brillante y más ruido. \\
+Área esperada    & El láser se ve más grande o más chico según la exposición y el umbral. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Para manejarlos hay \textbf{dos herramientas}, que se usan en momentos distintos:
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.5cm and 1.2cm]
+  \node[pasoA,minimum width=5.6cm] (off) {\textbf{1. Calibración fuera de línea}\\
+     \footnotesize\code{calibrar\_camara.py} (Python, en la Pi)\\
+     \footnotesize una vez por escena / montaje};
+  \node[paso,right=of off,minimum width=5.6cm] (on) {\textbf{2. Autoajuste en línea}\\
+     \footnotesize parte 6 de \code{detector.cpp}\\
+     \footnotesize en cada cuadro, sin que nadie haga nada};
+  \draw[flecha] (off) -- node[above,font=\footnotesize,align=center]{valores\\de partida} (on);
+  \node[nota,below=0.25cm of off,text width=5.6cm,align=center]
+     {mide el láser y el fondo, prueba combinaciones de cámara y sugiere parámetros};
+  \node[nota,below=0.25cm of on,text width=5.6cm,align=center]
+     {mantiene umbral, shutter y ganancia en rango mientras la luz cambia};
+\end{tikzpicture}
+\end{center}
+
+\begin{analogia}[Afinar la guitarra y tocar]
+La calibración fuera de línea es \textbf{afinar la guitarra} antes del concierto: se hace con calma,
+midiendo. El autoajuste es el músico que, mientras toca, \textbf{corrige un poco la clavija} cuando
+el calor desafina una cuerda. Sin la afinación inicial, el músico corrige demasiado; sin el músico,
+la guitarra se desafina a la mitad del concierto.
+\end{analogia}
+
+% ---------------------------------------------------------------------
+\subsection{Lo que había antes: la calibración en dos fases de CVproj}
+% ---------------------------------------------------------------------
+
+CVproj traía \code{calibrateImage()}, que buscaba el umbral en dos fases con ayuda del operador:
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Láser apagado}: subir el umbral de a $5$ hasta que no quedara nada brillante.
+  \item \textbf{Láser encendido}: bajar el umbral de a $2$ hasta detectarlo, anotar su área como
+        \code{areaEsperada} y bajar $4$ más como margen.
+\end{enumerate}
+
+La idea es buena (``justo sobre el fondo, justo bajo el láser''), pero la \textbf{reemplazamos} por
+cuatro razones:
+
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Tenía un error}: sumaba en la variable global \code{areaFound} y preguntaba por la
+        local \code{areafound}, así que la fase 1 terminaba en la primera vuelta.
+  \item \textbf{Se hacía una sola vez}: si después se encendía una luz, el umbral quedaba mal hasta
+        volver a calibrar a mano.
+  \item \textbf{Necesitaba al operador} prendiendo y apagando el láser y apretando Enter
+        (\code{system("read")}), cosa imposible con la torreta andando.
+  \item \textbf{Solo movía el umbral}. Nuestro problema principal resultó ser la \emph{cámara}: con
+        ganancia $1$ no había umbral que separara láser de fondo.
+\end{itemize}
+
+\begin{ojo}[Restos en el código]
+\code{calibrar()} sigue declarada en \archivo{detector.h} pero ya no está en \archivo{detector.cpp}:
+llamarla da error al enlazar (\emph{undefined reference}). \code{Parametros::escribirCalibracion()}
+quedó sin uso. Ambas se pueden borrar.
+\end{ojo}
+
+La calibración en dos fases se partió en las dos herramientas nuevas: la parte de \emph{medir}
+(fondo con láser apagado, láser encendido) se fue al script de Python, y la parte de \emph{elegir el
+umbral entre fondo y láser} se volvió el autoajuste, que la repite en cada cuadro.
+
+% ---------------------------------------------------------------------
+\subsection{Calibración fuera de línea: \texttt{calibrar\_camara.py}}\label{sec:calib-offline}
+% ---------------------------------------------------------------------
+
+\archivo{calibracion/calibrar\_camara.py} corre en la Raspberry, con la cámara libre (torreta
+detenida: \code{sudo systemctl stop torreta}). Usa \code{picamera2} y reproduce en Python la misma
+lógica del detector (brillo $= \max(B,G,R)$, \code{connectedComponentsWithStats}, círculo mínimo
+$+0{,}5$, halo rojo en un cuadrado de $2T\times2T$), así que lo que mide es lo que verá
+\code{detector.cpp}. Tiene dos modos.
+
+\subsubsection*{Modo normal: medir una escena}
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.5cm and 1.0cm]
+  \node[pasoA] (f) {\textbf{Fase fondo}\\\footnotesize láser APAGADO, 2\,s};
+  \node[paso,right=of f] (l) {\textbf{Fase láser}\\\footnotesize láser ENCENDIDO y fijo, 10\,s};
+  \node[pasoV,right=of l] (r) {\textbf{Resultados}\\\footnotesize resumen + sugerencias};
+  \draw[flecha] (f) -- (l); \draw[flecha] (l) -- (r);
+  \node[nota,below=0.3cm of f,text width=3.4cm] {brillo máximo del fondo, percentiles, manchas sobre el umbral};
+  \node[nota,below=0.3cm of l,text width=3.4cm] {por cuadro: pico, área, redondez, halo, tono, posición, metadatos de la cámara};
+  \node[nota,below=0.3cm of r,text width=3.4cm] {\code{cuadros.csv}, \code{resumen.txt/json}, imágenes de cada pérdida};
+\end{tikzpicture}
+\end{center}
+
+En la fase láser, cada cuadro recibe un \textbf{estado}, igual a lo que le pasaría en el detector:
+\code{ok}, \code{bajo\_umbral} (el pico no supera el umbral), \code{muchas\_manchas},
+\code{muy\_chico} o \code{muy\_grande}. Cuando el punto se pierde (el ``parpadeo''), guarda una
+imagen completa y un zoom $8\times$ del cuadro anterior y del actual, para ver \emph{por qué} se
+perdió. También mide el \textbf{área a la mitad del pico}, que dice el tamaño del punto sin depender
+del umbral elegido, y busca frecuencias dominantes en el pico (un parpadeo a $50$ o $100$\,Hz delata
+a la iluminación).
+
+Al final propone valores de partida:
+
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{>{\ttfamily}l p{9.8cm}}
+\toprule
+\textrm{\textbf{Parámetro}} & \textbf{Regla del script} \\
+\midrule
+umbralGrisMin  & $\dfrac{\text{pico}_{p5} + \text{fondo}_{\max}}{2}$, solo si el láser (en su peor $5\%$) supera al fondo por más de $5$. Si no, avisa \textbf{SIN MARGEN}. \\
+areaEsperada   & Mediana del área del punto. \\
+candAreaMin    & $0{,}6\times$ el área del $5\%$ más chico. \\
+candAreaMax    & $2\times$ el área máxima $+1$. \\
+rojoMinPixeles & $0{,}6\times$ el halo del $10\%$ más pobre. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsubsection*{Modo barrido: elegir la cámara}
+
+Con \code{--barrido} prueba todas las combinaciones de shutter, ganancia, balance de blancos,
+saturación y reductor de ruido (\code{--b-gain 1,2,4,8}, etc.), $2$\,s cada una con el láser
+encendido, y las ordena de mejor a peor por: \textbf{(1)} porcentaje de cuadros \code{ok},
+\textbf{(2)} porcentaje con halo rojo y \textbf{(3)} \textbf{margen} $=$ pico del láser (peor
+$5\%$) $-$ fondo (percentil $95$).
+
+\begin{lstlisting}[language=bash,numbers=none]
+python3 calibrar_camara.py --etiqueta pared_2m          # modo normal
+python3 calibrar_camara.py --barrido --b-gain 1,2,4,8 --b-sat 1.5 --etiqueta barrido
+\end{lstlisting}
+
+Todo queda en \archivo{\textasciitilde/calibracion/<fecha>\_<etiqueta>/} y en un \code{.tar.gz}
+para traerlo al PC.
+
+\subsubsection*{Resultados del 30 de noviembre de 2026 (láser rojo, sala oscura)}
+
+{\footnotesize\color{gris}(Las carpetas de \archivo{calibracion/resultados/} dicen \code{20261117}
+porque el reloj de la Pi, sin NTP, va unos 13 días atrasado.)}
+
+\medskip
+\noindent\textbf{Primera prueba, ganancia 1} (\code{escena\_luz}). El resumen fue claro:
+
+\begin{center}
+\begin{tabular}{l c}
+\toprule
+Brillo máximo del fondo (láser apagado) & $26$ \\
+Pico del láser: peor $5\%$ / mediana / mejor $5\%$ & $25$ / $45$ / $69$ \\
+Cuadros \code{ok} con umbral $230$ & $0\%$ (todos \code{bajo\_umbral}) \\
+Sugerencia de umbral & \textbf{SIN MARGEN} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+El láser, en sus peores cuadros, era \emph{igual de oscuro} que el fondo. Ningún umbral sirve: el
+problema era la cámara.
+
+\medskip
+\noindent\textbf{Barrido de ganancia} (shutter $10$\,ms, balance $1{,}6/1{,}4$, saturación $1{,}5$):
+
+\begin{center}
+\begin{tabular}{c c c c c c}
+\toprule
+\textbf{Ganancia} & \textbf{denoise} & \textbf{ok} & \textbf{con halo} & \textbf{margen} & \textbf{área (px)} \\
+\midrule
+8 & auto & \textbf{100\,\%} & \textbf{100\,\%} & \textbf{51,9} & 12 \\
+8 & off  & 99\,\%  & 99\,\%  & 50,9 & 12 \\
+4 & auto & 54\,\%  & 54\,\%  & 37,0 & 5 \\
+4 & off  & 52\,\%  & 52\,\%  & 33,0 & 4 \\
+2 & off  & 4\,\%   & 4\,\%   & 30,0 & 6 \\
+1 & off  & 6\,\%   & 6\,\%   & $-3{,}0$ & 5 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Con ganancia $8$ el láser se detecta en todos los cuadros, siempre con halo, y con $\approx 52$
+niveles de brillo de margen sobre el fondo. De ahí salieron los valores que hoy usan
+\archivo{parametros\_interior.txt} y la torreta:
+
+\begin{center}
+\begin{tabular}{l p{11.6cm}}
+\toprule
+\textbf{Cámara} & \code{--shutter 10000 --gain 8 --awbgains 1.6,1.4 --saturation 1.5 --denoise auto} \\
+\textbf{Detector} & \code{umbralGrisMin 105}, \code{areaEsperada 12}, \code{candAreaMax 40},
+                    \code{colorTamanoCuadrado 6}, \code{colorSMin 20} \\
+\textbf{Autoajuste} & \code{autoFondoObjetivo 50}: el fondo quedó en $\approx 50$–$80$ con el láser en
+                      $\approx 150$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{idea}[Por qué no basta con esto]
+Estos valores son perfectos \emph{para esa sala, con esa luz}. Si se encienden las luces, con
+ganancia $8$ el fondo sube a $150$–$200$, se come el margen y el láser se satura. Repetir la
+calibración cada vez no es práctico: para eso está el autoajuste.
+\end{idea}
+
+% ---------------------------------------------------------------------
+\subsection{Autoajuste en línea}\label{sec:autoajuste}
+% ---------------------------------------------------------------------
+
+El autoajuste es la \textbf{parte 6} de \archivo{detector.cpp}. Corre al final de cada cuadro, ya
+elegido el ganador, y deja preparado el siguiente. Se activa con \code{autoAjuste = 1} (por
+defecto) y tiene dos niveles con velocidades muy distintas:
+
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{p{2.8cm} p{5.2cm} p{6.2cm}}
+\toprule
+& \textbf{Umbral (software)} & \textbf{Cámara (shutter y ganancia)} \\
+\midrule
+Cuándo actúa & En \emph{todos} los cuadros & Solo si la escena lleva un rato fuera de rango, y como máximo una vez por segundo \\
+Costo        & Nada: es un número          & Reiniciar \code{rpicam-vid}: se pierden cuadros \\
+Rango        & Mueve la línea dentro de lo que la cámara entrega & Cambia lo que la cámara entrega (factor $\times 3000$ entre extremos) \\
+Disponible   & Siempre                     & Solo si el detector abrió la cámara (\code{rpicam-vid}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.55cm and 1.0cm]
+  \node[paso] (m) {\textbf{Medir la escena}\\\footnotesize\code{medirEscena()}};
+  \node[decision,below=of m] (s) {¿siguiendo\\el láser?};
+  \node[pasoV,below left=0.7cm and 0.3cm of s] (u) {\textbf{Ajustar umbral}\\\footnotesize\code{ajustarUmbral()}\\\footnotesize cada cuadro};
+  \node[pasoA,below right=0.7cm and 0.3cm of s] (c) {\textbf{¿Ajustar cámara?}\\\footnotesize\code{ajustarCamara()}\\\footnotesize solo con \code{rpicam-vid}};
+  \node[pasoR,below=0.8cm of c] (e) {\textbf{Reiniciar cámara}\\\footnotesize\code{aplicarExposicion()}};
+  \draw[flecha] (m) -- (s);
+  \draw[flecha] (s) -| (u); \draw[flecha] (s) -| (c);
+  \draw[flecha] (c) -- node[right,font=\footnotesize,align=left]{fuera de rango\\10 cuadros seguidos\\y $\geq 1$\,s desde el último} (e);
+\end{tikzpicture}
+\end{center}
+
+\subsubsection{Medir la escena}\label{sec:medir}
+
+\code{medirEscena()} trabaja sobre la imagen de brillo del paso 1 (\code{brillo\_}, el
+$\max(B,G,R)$ de cada píxel). Calcula su histograma de $256$ niveles y saca cuatro números:
+
+\begin{center}
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{>{\ttfamily}l p{10.8cm}}
+\toprule
+\textrm{\textbf{Medida}} & \textbf{Qué es y para qué sirve} \\
+\midrule
+fraccionSaturada & Fracción de píxeles con brillo $\geq 250$. Lámparas, ventanas, reflejos fuertes. \\
+fondoMedio       & Percentil $99$ de los píxeles \emph{no} saturados: qué tan clara es la parte clara de la escena. Lo usa la \textbf{cámara}. \\
+fondoAlto        & Percentil $99{,}9$ de los no saturados: lo más brillante del fondo, sin contar lámparas. Lo usa el \textbf{umbral}. \\
+picoLaser        & Brillo máximo en un cuadrado de $9\times9$ alrededor del ganador, o $-1$ si no hubo ganador. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{idea}[¿Por qué percentiles y no el máximo?]
+El láser ocupa unos $12$ píxeles de $307\,200$ ($0{,}004\%$). El percentil $99{,}9$ deja fuera los
+$307$ píxeles más brillantes, así que \textbf{el láser no mueve la medida del fondo}: se puede medir
+el fondo con el láser encendido, sin tener que apagarlo como en la calibración en dos fases. Y los
+saturados se excluyen para que una lámpara no se lleve el umbral a $255$.
+\end{idea}
+
+\paragraph{Promedios móviles.} Una medida de un solo cuadro es ruidosa, así que se suaviza:
+\[
+  \bar{x} \leftarrow \bar{x} + \alpha\,(x - \bar{x}), \qquad
+  \alpha = 0{,}1 \text{ para el fondo y los saturados}, \quad \alpha = 0{,}3 \text{ para el pico del láser.}
+\]
+Con $\alpha = 0{,}1$ el promedio sigue un cambio de luz en unos $20$ cuadros ($0{,}4$\,s a $50$\,fps).
+Al partir, y después de cada cambio de cámara, el promedio arranca desde la medida actual.
+
+\paragraph{¿Buscando o siguiendo?} El detector está \textbf{siguiendo} si hubo ganador en el último
+medio segundo (\code{camFps/2} $= 25$ cuadros); si no, está \textbf{buscando}. Así un parpadeo de
+un par de cuadros no cambia el modo. Al pasar a buscando se olvida el pico del láser.
+
+\subsubsection{El umbral, en cada cuadro}\label{sec:auto-umbral}
+
+\begin{center}
+\begin{tikzpicture}[x=0.055cm]
+  % eje
+  \draw[thick,gris,-{Stealth}] (0,0) -- (262,0) node[right,font=\footnotesize]{brillo};
+  \foreach \v in {0,50,100,150,200,250}{
+    \draw[gris] (\v,0) -- (\v,-0.12) node[below,font=\scriptsize]{\v};}
+  % zona fondo
+  \fill[gris!25] (0,0.15) rectangle (60,0.75);
+  \node[font=\footnotesize] at (30,0.45) {fondo};
+  % zona saturada
+  \fill[rojo!20] (250,0.15) rectangle (256,0.75);
+  \node[font=\scriptsize,text=rojo,above] at (253,0.75) {sat.};
+  % marcas
+  \draw[thick,gris] (48,0.1) -- (48,1.6) node[above,font=\scriptsize,align=center]{fondo\\medio\\(p99)};
+  \draw[thick,gris!70!black] (60,0.1) -- (60,2.7) node[above,font=\scriptsize,align=center]{fondo\\alto\\(p99,9)};
+  \draw[thick,azul,dashed] (85,0.1) -- (85,1.6) node[above,font=\scriptsize,text=azul,align=center]{umbral\\buscando};
+  \draw[thick,verde] (105,0.1) -- (105,2.7) node[above,font=\scriptsize,text=verde,align=center]{umbral\\siguiendo};
+  \draw[thick,rojo] (150,0.1) -- (150,1.6) node[above,font=\scriptsize,text=rojo,align=center]{pico\\láser};
+  % cotas
+  \draw[azul,{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}] (60,-0.75) -- node[below,font=\scriptsize,text=azul]{$+25$} (85,-0.75);
+  \draw[verde,{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}] (60,-1.35) -- node[below,font=\scriptsize,text=verde]{mitad} (105,-1.35);
+  \draw[verde,{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}] (105,-1.35) -- node[below,font=\scriptsize,text=verde]{mitad} (150,-1.35);
+\end{tikzpicture}
+\end{center}
+
+\code{ajustarUmbral()} calcula un \textbf{objetivo} según el modo:
+\[
+  \text{objetivo} =
+  \begin{cases}
+    \dfrac{\text{fondoAlto} + \text{picoLaser}}{2} & \text{siguiendo: a mitad de camino entre fondo y láser,}\\[8pt]
+    \text{fondoAlto} + \text{autoMargenUmbral} & \text{buscando: justo sobre el fondo ($+25$),}
+  \end{cases}
+\]
+lo limita a $[\text{autoUmbralMin}, 249] = [30, 249]$, y mueve el umbral un $20\%$ hacia él en
+cada cuadro:
+\[
+  \text{umbral} \leftarrow \text{umbral} + 0{,}2\,(\text{objetivo} - \text{umbral}).
+\]
+
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Buscando}, el umbral queda \emph{bajo}: cualquier cosa que destaque del fondo pasa a
+        ser candidato, aunque sea un láser tenue. Que eso deje pasar manchas que no son láser no
+        importa: el color, el tamaño y la redondez (pasos 4–6) las descartan.
+  \item \textbf{Siguiendo}, el umbral queda \emph{a mitad de camino}: el máximo margen hacia los dos
+        lados. Si el láser se oscurece un poco o el fondo se aclara un poco, el punto no se pierde.
+  \item \textbf{Demasiadas manchas}: si el cuadro tuvo \code{candMaxObjetos} manchas o más (el paso 3
+        lo descartó entero), el umbral sube $10$ de golpe, sin esperar al promedio.
+\end{itemize}
+
+Con el paso de $20\%$, el umbral recorre el $90\%$ del camino en unos $10$ cuadros
+($0{,}2$\,s): rápido para seguir la luz, lento para no saltar con el ruido de un cuadro.
+
+\begin{ojo}[Con el autoajuste activo, la barra del umbral no manda]
+En \archivo{main.cpp}, la barra ``1 umbral brillo'' solo \emph{muestra} lo que eligió el
+autoajuste. Para fijar el umbral a mano hay que poner la barra ``0 autoajuste'' en $0$.
+\end{ojo}
+
+\subsubsection{La cámara: qué pedir}\label{sec:auto-cam}
+
+El umbral solo puede repartir lo que la cámara entrega. Si el láser y el fondo están pegados (como
+con ganancia $1$) o si el láser se satura y pierde el halo, hay que cambiar la \textbf{exposición}:
+\[
+  \text{exposición} = \text{shutter}\,[\mu\text{s}] \times \text{ganancia}.
+\]
+Doblar la exposición dobla, aproximadamente, el brillo de todo. \code{ajustarCamara()} decide un
+\textbf{factor} por el que multiplicarla, revisando las situaciones en este orden (la primera que se
+cumple manda):
+
+\begin{center}
+\renewcommand{\arraystretch}{1.55}
+\begin{tabular}{c >{\raggedright\arraybackslash}p{4.3cm} l >{\raggedright\arraybackslash}p{4.6cm}}
+\toprule
+& \textbf{Situación} & \textbf{Factor} & \textbf{Idea} \\
+\midrule
+1 & Buscando & $\dfrac{50}{\text{fondoMedio}}$ & Llevar el fondo a \code{autoFondoObjetivo}, el nivel donde se calibró. \\
+2 & Siguiendo y pico $\geq 240$ & $\dfrac{0{,}8\cdot240}{\text{pico}}$ & El láser se satura: pierde el halo. Bajarlo a $192$. \\
+3 & Siguiendo y fondoMedio $> 120$ & $\dfrac{50}{\text{fondoMedio}}$ & El fondo se acerca al láser: queda poco margen para el umbral. \\
+4 & Siguiendo, pico $< 80$ y fondoMedio $< 50$ & $\min\!\left(\dfrac{50}{\text{fondo}},\dfrac{192}{\text{pico}}\right)$ & Láser tenue y el fondo deja subir: subir sin pasarse de ninguno de los dos. \\
+--- & Siguiendo y nada de lo anterior & $1$ & Si funciona, no tocar. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{idea}[Buscando se cuida el fondo; siguiendo se cuida el láser]
+Mientras busca, el detector no sabe dónde está el láser, así que lleva la \emph{escena} al estado
+que se calibró (fondo $\approx 50$). Una vez que lo encuentra, \emph{deja de mirar el fondo} salvo
+que sea un peligro (caso 3), y cuida que el \emph{láser} quede en su zona buena, entre $80$ y $240$:
+suficientemente brillante para pasar el umbral y no tanto como para volverse blanco.
+\end{idea}
+
+Sobre ese factor se aplican tres protecciones:
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Mucha luz}: si más de un $2\%$ de la imagen está saturada
+        (\code{autoSaturadosMilesimas} $= 20$), el factor queda en $0{,}5$ o menos: se baja sí o sí.
+        Entre $1\%$ y $2\%$ no se permite subir. Esa franja intermedia (\emph{histéresis}) evita
+        que la cámara suba y baje una y otra vez en el borde.
+  \item \textbf{Pasos acotados}: el factor queda entre $\tfrac14$ y $4$ (\code{FACTOR\_MAX\_PASO}).
+        Si hace falta más, se llega en varios pasos.
+  \item \textbf{Lo que la cámara puede dar}: la exposición final queda entre
+        $100\,\mu\text{s}\times1$ y $\text{shutter}_{\max}\times16$, con
+        $\text{shutter}_{\max} = \min(20\,000,\ 0{,}95\cdot10^6/\text{fps}) = 19\,000\,\mu$s a $50$\,fps
+        (no puede durar más que un cuadro).
+\end{enumerate}
+
+\paragraph{¿Por qué el factor es lineal?} La relación brillo–exposición se midió en la Pi el
+30-nov: al multiplicar la exposición por $0{,}44$ el fondo bajó $\times0{,}40$, y al multiplicarla
+por $3{,}2$ subió $\times3{,}2$. Es casi lineal, así que \code{GAMMA\_APROX} $= 1$. Con el exponente
+``de libro'' ($2{,}2$, la gamma del procesador de imagen) cada corrección se pasaba de largo y la
+cámara \textbf{oscilaba}. Si la respuesta real fuera más curva, $1$ corrige de menos y tarda más
+pasos en llegar, pero no oscila.
+
+\subsubsection{La cámara: cuándo cambiar}\label{sec:cam-cuando}
+
+Cambiar la cámara cuesta cuadros, así que se exigen tres cosas antes de hacerlo:
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Zona muerta}: el factor pedido está fuera de $[\tfrac{1}{1{,}5},\ 1{,}5]$
+        (\code{BANDA\_CAMARA}). Un $\times1{,}5$ en exposición es $\approx 20\%$ en brillo, y eso
+        el umbral lo absorbe solo.
+  \item \textbf{Confirmación}: eso pasa \code{autoCuadrosConfirmar} $= 10$ cuadros seguidos
+        ($0{,}2$\,s). Una persona que cruza frente a la cámara no dispara un cambio.
+  \item \textbf{Descanso}: pasó al menos un segundo (\code{camFps} cuadros) desde el último cambio,
+        para que los promedios se vuelvan a llenar con la exposición nueva.
+\end{enumerate}
+
+\subsubsection{La cámara: cómo repartir la exposición}
+
+\code{aplicarExposicion()} recibe la exposición nueva y la reparte entre shutter y ganancia. El
+shutter preferido es \textbf{$10$\,ms} (\code{autoShutterBase}): con luz de red de $50$\,Hz, las
+ampolletas parpadean $100$ veces por segundo ($10$\,ms por ciclo), y un shutter de exactamente un
+ciclo capta siempre la misma cantidad de luz, sin franjas.
+
+\begin{center}
+\begin{tikzpicture}[node distance=0.5cm and 0.8cm]
+  \node[paso] (a) {ganancia $= \dfrac{\text{exposición}}{10\,000}$};
+  \node[decision,below=of a] (b) {¿ganancia?};
+  \node[pasoV,below=0.9cm of b,text width=3.0cm,minimum width=3.0cm] (b2) {entre $1$ y $16$:\\shutter $10$\,ms,\\esa ganancia};
+  \node[pasoA,left=0.6cm of b2,text width=4.0cm,minimum width=4.0cm] (b1) {$< 1$: \textbf{mucha luz}\\ganancia $1$,\\shutter $=$ exposición\\\footnotesize (mín.\ 100\us; puede haber franjas)};
+  \node[pasoA,right=0.6cm of b2,text width=4.0cm,minimum width=4.0cm] (b3) {$> 16$: \textbf{muy oscuro}\\ganancia $16$,\\shutter $=$ exposición$/16$\\\footnotesize (máx.\ 19\,ms)};
+  \draw[flecha] (a) -- (b);
+  \draw[flecha] (b.west) -| (b1.north); \draw[flecha] (b) -- (b2); \draw[flecha] (b.east) -| (b3.north);
+\end{tikzpicture}
+\end{center}
+
+La ganancia se redondea a un decimal. Si shutter y ganancia salen iguales a los actuales, no se
+hace nada. Si cambian:
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item Se imprime el motivo, por ejemplo:\\
+        \code{Autoajuste (fondo muy claro): shutter 10000 -> 10000 us, ganancia 8.0 -> 2.5 (fondo 160, saturados 0.40 \%)}.
+  \item Se cierra y se vuelve a abrir \code{rpicam-vid} con los valores nuevos.
+  \item Se copian a \code{gParametros.camShutter} y \code{camGananciaDecimas}, para que al guardar
+        con la tecla \code{s} quede lo último que funcionó.
+  \item El fondo se vuelve a medir desde cero, pero el umbral y el pico del láser se \textbf{escalan}
+        por el mismo factor que cambió el brillo. Si la exposición se dividió por $3$, el umbral se
+        divide por $3$ en el acto: así el punto no se pierde mientras los promedios se rellenan.
+\end{enumerate}
+
+\begin{ejemplo}[Un minuto en la vida del autoajuste]
+Parte con los valores calibrados: shutter $10\,000$, ganancia $8$ (exposición $80\,000$), umbral
+$105$.
+
+\medskip
+\textbf{1. Sala muy oscura, láser apagado.} El fondo medio mide $20$ y el alto $28$.
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item Umbral: buscando, objetivo $28 + 25 = 53$. Primer cuadro:
+        $105 + 0{,}2\,(53 - 105) = 94{,}6 \to 95$; en $\approx 10$ cuadros está cerca de $58$.
+  \item Cámara: factor $50/20 = 2{,}5 > 1{,}5$. Tras $10$ cuadros seguidos y $1$\,s desde el
+        arranque: exposición $200\,000$ $\Rightarrow$ ganancia $20 > 16$ $\Rightarrow$ ganancia $16$,
+        shutter $200\,000/16 = 12\,500\,\mu$s. Brillo $\times2{,}5$, así que el umbral pasa de
+        $\approx 58$ a $\approx 145$ y luego baja solo al nuevo fondo.
+\end{itemize}
+
+\textbf{2. Se enciende el láser.} Pico $\approx 150$, fondo alto $\approx 70$. Pasa a
+\emph{siguiendo}: objetivo del umbral $(70 + 150)/2 = 110$. Cámara: pico entre $80$ y $240$, fondo
+$< 120$ $\Rightarrow$ factor $1$, no se toca.
+
+\textbf{3. Alguien enciende las luces.} El fondo medio salta a $160$. Siguiendo, pero fondo
+$> 120$: factor $50/160 = 0{,}31$. Exposición $200\,000 \times 0{,}31 = 62\,500$ $\Rightarrow$
+ganancia $6{,}25 \to 6{,}3$, shutter $10$\,ms. Umbral y pico se escalan por $\approx 0{,}31$ y el
+láser se sigue viendo, ahora con el fondo de vuelta en $\approx 50$.
+\end{ejemplo}
+
+% ---------------------------------------------------------------------
+\subsection{Los parámetros del autoajuste}
+% ---------------------------------------------------------------------
+
+Los valores con decimales van en décimas o centésimas porque el archivo de parámetros solo guarda
+enteros.
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{>{\ttfamily}l c p{8.6cm}}
+\toprule
+\textrm{\textbf{Parámetro}} & \textbf{defecto} & \textbf{Qué controla} \\
+\midrule
+\multicolumn{3}{l}{\textit{Cámara de la Pi (valores de partida)}}\\
+camFps                 & 50     & Cuadros por segundo pedidos a \code{rpicam-vid}. \\
+camShutter             & 10000  & Shutter inicial (\us). El autoajuste lo actualiza. \\
+camGananciaDecimas     & 80     & Ganancia inicial ($80 = 8{,}0$). El autoajuste la actualiza. \\
+camAwbRojoCent / AzulCent & 160 / 140 & Balance de blancos fijo ($1{,}60$ / $1{,}40$). \\
+camSaturacionCent      & 150    & Saturación de color ($1{,}50$). \\
+\multicolumn{3}{l}{\textit{Autoajuste}}\\
+autoAjuste             & 1      & $1$ = activo, $0$ = todo fijo (para ajustar a mano). \\
+autoFondoObjetivo      & 50     & Fondo (p99) al que se lleva la escena mientras se busca. \\
+autoFondoMax           & 120    & Fondo sobre el que se baja la exposición aunque se esté siguiendo. \\
+autoPicoMin / PicoMax  & 80 / 240 & Zona buena del láser: más tenue se sube, más brillante se baja. \\
+autoMargenUmbral       & 25     & Buscando: umbral $=$ fondo alto $+$ esto. \\
+autoUmbralMin          & 30     & El umbral nunca baja de esto. \\
+autoSaturadosMilesimas & 20     & Fracción saturada ($2\%$) desde la que se baja sí o sí. \\
+autoGananciaMax        & 16     & Ganancia máxima. \\
+autoShutterBase        & 10000  & Shutter preferido (\us): sin franjas con luz de $50$\,Hz. \\
+autoShutterMin / Max   & 100 / 20000 & Límites del shutter (\us); el máximo además lo limita \code{camFps}. \\
+autoCuadrosConfirmar   & 10     & Cuadros seguidos fuera de rango antes de cambiar la cámara. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Y las constantes fijas en el código: \code{GAMMA\_APROX} $=1$, \code{FACTOR\_MAX\_PASO} $=4$,
+\code{BANDA\_CAMARA} $=1{,}5$, \code{BRILLO\_SATURADO} $=250$; promedios con $\alpha = 0{,}1$ (fondo) y
+$0{,}3$ (láser); umbral con paso de $0{,}2$.
+
+% ---------------------------------------------------------------------
+\subsection{Cómo usarlo en la práctica}
+% ---------------------------------------------------------------------
+
+\begin{enumerate}[leftmargin=*,itemsep=3pt]
+  \item \textbf{Montaje nuevo o láser nuevo}: detener la torreta y correr
+        \code{calibrar\_camara.py --barrido} con varias ganancias. Elegir la mejor combinación y
+        correr el modo normal con ella para obtener las sugerencias de umbral y áreas.
+  \item Copiar cámara y parámetros a \archivo{parametros\_interior.txt} (banco de pruebas) o a
+        \archivo{config/cvproj.txt} y \code{laser.camara} (torreta). \code{autoFondoObjetivo} debería
+        quedar en el fondo que se midió en esa calibración.
+  \item \textbf{Uso normal}: dejar \code{autoAjuste = 1}. Mirar la línea de estado en la imagen y los
+        mensajes \code{Autoajuste (...)} en la consola: si la cámara cambia más de una vez cada
+        varios segundos con la luz quieta, algo está mal ajustado.
+  \item \textbf{Ajuste a mano}: en \archivo{main.cpp}, poner ``0 autoajuste'' en $0$, mover las barras
+        y apretar \code{s} para guardar en \archivo{parametros\_interior.txt} (se guardan también el
+        shutter y la ganancia actuales).
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\subsection{Limitaciones conocidas del autoajuste}
+% ---------------------------------------------------------------------
+
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{En la torreta solo ajusta el umbral}: la cámara la abre la torreta, no el detector.
+        Para que ajuste la cámara ahí, la torreta tendría que exponer una forma de cambiar shutter y
+        ganancia (o delegar la cámara al detector).
+  \item \textbf{Cada cambio de cámara cuesta cuadros}: \code{rpicam-vid} se reinicia y se botan $2$
+        cuadros más su arranque. Con \code{picamera2} o la API de \emph{libcamera} se podrían cambiar
+        controles en marcha.
+  \item \textbf{El pico del láser se mide sobre el ganador}: si el ganador es un falso positivo, el
+        umbral se acomoda a él. La exigencia de color (puntaje mínimo $63$) es lo que lo evita.
+  \item \textbf{No ajusta las áreas}: \code{areaEsperada} y \code{candAreaMax} siguen fijas. Con
+        ganancia $4$ el punto medía $5$ píxeles y con $8$, $12$: si la exposición cambia mucho, el
+        puntaje de tamaño baja. Una mejora natural es promediar el área del ganador igual que el pico.
+  \item \textbf{Shutter corto con mucha luz}: bajo $10$\,ms pueden aparecer franjas con luz
+        artificial.
+\end{itemize}
+
+% =====================================================================
+\section{Los parámetros: las perillas del detector}\label{sec:params}
+% =====================================================================
+
+Todo lo ajustable está en el objeto global \code{gParametros} (clase \code{Parametros},
+\archivo{detector.h}). Se lee y escribe con un archivo de texto donde cada nombre va en una línea
+y su valor en la siguiente (\archivo{parametros\_interior.txt}); los que no aparecen en el archivo
+conservan su valor por defecto. Los parámetros del autoajuste están en la sección anterior.
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{>{\ttfamily}l c c p{6.3cm}}
+\toprule
+\textrm{\textbf{Parámetro}} & \textbf{defecto} & \textbf{interior} & \textbf{Qué controla} \\
+\midrule
+\multicolumn{4}{l}{\textit{Paso 1–2: brillo y limpieza}}\\
+umbralGrisMin        & 230 & 105 & Brillo mínimo (punto de partida; con autoajuste lo mueve el detector). \\
+erosionPix / Iter    & 1 / 0 & 1 / 0 & Tamaño y veces de la erosión (0 = no se hace). \\
+dilatacionPix / Iter & 2 / 2 & 2 / 2 & Tamaño y veces de la dilatación. \\
+\multicolumn{4}{l}{\textit{Paso 3: candidatos}}\\
+candAreaMin          & 4   & 4   & Área mínima de una mancha (px): un punto de $2\times2$. \\
+candAreaMax          & 150 & 40  & Área máxima (px). \\
+candMaxObjetos       & 10  & 10  & Más manchas que esto = imagen ruidosa, se descarta. \\
+\multicolumn{4}{l}{\textit{Paso 4: color}}\\
+colorTamanoCuadrado  & 6   & 6   & Medio lado del cuadrado donde se busca el halo. \\
+colorSMin / SMax     & 20 / 255 & 20 / 255 & Saturación del halo (descarta grises). \\
+rojoMinPixeles       & 10  & 10  & Píxeles de halo rojo para ``tener color'' (nivel $1$). \\
+\multicolumn{4}{l}{\textit{Paso 5–6: puntaje y elección}}\\
+puntajeColor / ColorExtra & 10 / 30 & 15 / 30 & Puntos por tener halo y por cuánto halo. \\
+puntajeTamano / Redondez  & 30 / 30 & 30 / 30 & Puntos por tamaño y por redondez. \\
+areaEsperada         & 40  & 12  & Área típica del láser (px). \\
+areaDifMax           & 67  & 30  & Diferencia de área con que se pierden todos los puntos de tamaño. \\
+parejaDistMin / Max  & 12 / 40 & 12 / 40 & Distancia para considerar pareja (px). \\
+ganadorMinSolitario  & 50  & 63  & Puntaje mínimo de un solitario. \\
+ganadorMinPareja     & 50  & 50  & Puntaje mínimo de una pareja. \\
+ganadorBonoPareja    & 20  & 20  & Bonificación de pareja. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+{\footnotesize\color{gris} Los valores por defecto vienen de CVproj (webcam a $1280\times720$)
+reescalados a $640\times480$: lo que es \emph{área} se dividió por $3$ y lo que es \emph{longitud}
+por $\sqrt{3}$. Los de \emph{interior} salen de la calibración del 30-nov. Los rangos de tono de cada
+color no se leen del archivo: se cambian en el constructor \code{Parametros()}.}
+
+% =====================================================================
+\section{Qué cambió respecto de CVproj}\label{sec:bugs}
+% =====================================================================
+
+CVproj es un proyecto de 2016, escrito para aprender, y tenía errores. Esto es lo que se corrigió
+al traducirlo a \archivo{detector.cpp}:
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{p{3.3cm} p{5.6cm} p{5.4cm}}
+\toprule
+\textbf{Dónde} & \textbf{Problema en CVproj} & \textbf{Cómo quedó} \\
+\midrule
+Halo de color &
+  Un candidato cerca del borde hacía \code{return} en vez de \code{continue}: los siguientes quedaban sin color. &
+  \code{continue}: se salta solo ese candidato. \\
+Calibración &
+  Error \code{areaFound}/\code{areafound}; pedía Enter; solo umbral; una sola vez. &
+  Reemplazada por \code{calibrar\_camara.py} + autoajuste (sección~\ref{sec:calibracion}). \\
+\code{inspect\_frame} &
+  Prometía devolver un puntero y no devolvía nada. &
+  \code{buscarCandidatos} devuelve la lista. \\
+Puntaje &
+  Era \code{int}: se truncaba en cada suma. &
+  \code{float}. \\
+Elegir ganador &
+  Devolvía el \emph{primer} miembro de la pareja y comparaba con el último puntaje de pareja calculado. &
+  Devuelve el mejor miembro y compara con la mejor pareja. \\
+Brillo &
+  Gris con \code{CV\_RGB2GRAY} sobre una imagen BGR. &
+  $\max(B,G,R)$: un rojo intenso cuenta como brillante. \\
+Medición &
+  Área y centro sobre la máscara dilatada. &
+  Sobre la máscara sin morfología (\code{frame\_bin}). \\
+Color &
+  Solo verde. &
+  Rojo (dos rangos), verde y azul, con preferencia por el rojo. \\
+Cámara &
+  Webcam con \code{VideoCapture}, exposición automática. &
+  \code{rpicam-vid} con exposición fija y autoajuste. \\
+OpenCV &
+  Nombres de OpenCV 2 (\code{CV\_RGB2GRAY}, \code{CV\_AA}\ldots). &
+  OpenCV 4. \\
+Integración &
+  Su propia captura; no encajaba en \code{Perfil}. &
+  \code{procesarImagen(bgr)} para la torreta. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Pendientes.}
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \code{calibrar()} está declarada pero no definida, y \code{escribirCalibracion()} quedó sin uso.
+  \item \code{ganadorMinSolitario} vale $50$ por defecto; debería ser $63$.
+  \item \code{gParametros} sigue siendo global: un solo detector por programa.
+  \item Los rangos de tono de verde y azul no están calibrados.
+\end{itemize}
+
+% =====================================================================
+\section{Próximos pasos}
+% =====================================================================
+
+\begin{enumerate}[leftmargin=*,itemsep=3pt]
+  \item \textbf{Calibrar con luz}: repetir \code{calibrar\_camara.py} con las luces encendidas y
+        comprobar que el autoajuste llega solo a una exposición parecida a la que elige el barrido.
+  \item \textbf{Autoajuste de cámara en la torreta}: dejar que el perfil \code{cvproj} cambie
+        shutter y ganancia, o al menos que la torreta use los mismos criterios.
+  \item \textbf{Usar la \code{Pista} del Kalman}: buscar primero en una ventana alrededor de la
+        predicción y desempatar candidatos por cercanía a ella.
+  \item \textbf{Comparar} contra el \code{SpotTracker} (CFAR) con los mismos videos grabados: tasa de
+        detección, falsos positivos y tiempo por cuadro.
+  \item \textbf{Si siguen los falsos positivos}: hacer parpadear el láser y restar cuadros, o poner
+        un filtro óptico de $650$\,nm delante de la cámara.
+\end{enumerate}
+
+\begin{idea}[Resumen para llevar]
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item El láser se ve como un \textbf{núcleo brillante con halo de color}.
+  \item El detector busca lo brillante, lo agrupa en candidatos y les pone puntaje; con los
+        parámetros de interior, el \textbf{color es obligatorio} para ganar.
+  \item La cámara importa más que el umbral: con ganancia $1$ no había margen; con $8$, $100\%$
+        de detección. Eso se mide con \code{calibrar\_camara.py}.
+  \item El \textbf{autoajuste} mide el fondo con percentiles en cada cuadro, pone el umbral justo
+        sobre el fondo (buscando) o a mitad entre fondo y láser (siguiendo), y cambia shutter y
+        ganancia solo cuando la escena lleva un rato fuera de rango.
+\end{enumerate}
+\end{idea}
+
+% =====================================================================
+\appendix
+\section{Glosario rápido}
+% =====================================================================
+
+\begin{description}[leftmargin=2.6cm,style=nextline,itemsep=2pt]
+  \item[BGR / RGB] Orden de los tres canales de color de un píxel. OpenCV usa BGR.
+  \item[Saturación del sensor] Cuando llega más luz de la que el píxel puede medir: se queda en 255.
+  \item[Umbral] Valor de corte: lo que está sobre él es blanco, lo demás negro.
+  \item[Imagen binaria] Imagen de solo dos valores (blanco/negro). Resultado de un umbral.
+  \item[Erosión / dilatación] Operaciones que adelgazan o engordan las manchas blancas.
+  \item[Momentos] Sumas sobre los píxeles de una mancha; $m_{00}$ es el área y
+       $(m_{10}/m_{00},\, m_{01}/m_{00})$ es el centro.
+  \item[HSV] Tono, saturación y valor: una forma de describir el color.
+  \item[Candidato] Mancha brillante que \emph{podría} ser el láser.
+  \item[Shutter] Tiempo que el sensor capta luz en cada cuadro, en microsegundos.
+  \item[Ganancia] Amplificación de la señal del sensor. Más brillo, más ruido.
+  \item[Exposición] Aquí, shutter $\times$ ganancia: cuánto brilla todo.
+  \item[Percentil] El percentil 99 es el valor bajo el cual queda el 99\,\% de los píxeles.
+  \item[Promedio móvil] Promedio que da más peso a lo reciente: sigue los cambios sin saltar con el ruido.
+  \item[Histéresis] Usar un límite para subir y otro para bajar, para no oscilar en el borde.
+  \item[Filtro de Kalman] Algoritmo que combina predicción y medición para estimar dónde está algo
+       y hacia dónde va.
+  \item[CFAR] \emph{Constant False Alarm Rate}: detector que compara cada punto con su fondo local.
+       Es lo que usa el \code{SpotTracker}.
+\end{description}
+
+\section{Mapa de archivos}
+
+\begin{center}
+\small
+\begin{tabular}{>{\ttfamily}l p{7.6cm}}
+\toprule
+\textrm{\textbf{Archivo} (en \texttt{Raspberry/})} & \textbf{Para qué mirarlo} \\
+\midrule
+\ldots/cvproj/detector.h     & \code{Candidato}, \code{DetectorLaser}, \code{Parametros}. \\
+\ldots/cvproj/detector.cpp   & Pasos 0–7 (partes 1–5), autoajuste (parte 6), parámetros (parte 7). \\
+\ldots/cvproj/main.cpp       & Banco de pruebas: ventanas, barras, tecla \code{s}. \\
+\ldots/cvproj/parametros\_interior.txt & Parámetros calibrados para interior. \\
+\ldots/cvproj/calibracion/calibrar\_camara.py & Calibración fuera de línea (sección~\ref{sec:calib-offline}). \\
+\ldots/cvproj/calibracion/resultados/ & Mediciones del 30-nov (escena y barrido). \\
+seguidores/spottracker.*               & El detector CFAR, contra el que compararemos. \\
+\bottomrule
+\end{tabular}
+\end{center}
+{\footnotesize\color{gris}\texttt{\ldots} $=$ \texttt{Raspberry/percepcion/laser}.}
+
+\end{document}

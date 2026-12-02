@@ -20,6 +20,7 @@ void crearBarras()
     // nombre de la barra, variable que controla, valor máximo, valor mínimo (para no dividir por 0)
     struct Barra { const char* nombre; int* valor; int maximo; int minimo; };
     Barra barras[] = {
+        {"0 autoajuste",         &gParametros.autoAjuste,                    1,   0},
         {"1 umbral brillo",      &gParametros.umbralGrisMin,                 255, 0},
         {"2 dilatacion px",      &gParametros.dilatacionPix,                 5,   0},
         {"2 dilatacion veces",   &gParametros.dilatacionIteraciones,         5,   0},
@@ -44,7 +45,10 @@ void crearBarras()
 // Función que copia la posición de cada barra a su parámetro (se llama en cada frame)
 void leerBarras()
 {
-    gParametros.umbralGrisMin               = getTrackbarPos("1 umbral brillo",    "Ajustes");
+    // Con el autoajuste activo el umbral lo decide el detector (la barra solo lo muestra)
+    gParametros.autoAjuste                  = getTrackbarPos("0 autoajuste",       "Ajustes");
+    if (!gParametros.autoAjuste)
+        gParametros.umbralGrisMin           = getTrackbarPos("1 umbral brillo",    "Ajustes");
     gParametros.dilatacionPix               = getTrackbarPos("2 dilatacion px",    "Ajustes");
     gParametros.dilatacionIteraciones       = getTrackbarPos("2 dilatacion veces", "Ajustes");
     gParametros.candMaxObjetos              = getTrackbarPos("3 max manchas",      "Ajustes");
@@ -72,6 +76,8 @@ int main(){
         {
             leerBarras();
             Candidato laser = detector.procesarFrame();
+            if (gParametros.autoAjuste) // la barra sigue al umbral que eligió el autoajuste
+                setTrackbarPos("1 umbral brillo", "Ajustes", gParametros.umbralGrisMin);
 
             if (laser.esLaser)
                 cout << "Laser en (" << laser.x << ", " << laser.y << ")" << endl;
@@ -84,8 +90,7 @@ int main(){
             if (tecla == 's')       // guarda lo ajustado
             {
                 gParametros.escribirArchivo(ARCHIVO_PARAMETROS);
-                cout << "Guardado en " << ARCHIVO_PARAMETROS << ". OJO: 'rojo min pixeles' no va al archivo; "
-                     << "copia este valor al constructor (coloresLaser): " << gParametros.coloresLaser[0].minPixeles << endl;
+                cout << "Guardado en " << ARCHIVO_PARAMETROS << endl;
             }
         }
     }
