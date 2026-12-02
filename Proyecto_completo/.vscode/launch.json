@@ -1,0 +1,18 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            // Genera el solver en pi/3_control/codegen con los valores por defecto (T_s = 1/30 s, N = 10).
+            "name": "codegen: mpc.py",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/MPC/codegen/mpc.py",
+            "python": "C:/Users/fuent/acados/venv/Scripts/python.exe",
+            "args": [],
+            "env": { "ACADOS_SOURCE_DIR": "C:/Users/fuent/acados" },
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ]
+}

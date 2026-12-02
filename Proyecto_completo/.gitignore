@@ -1,0 +1,3 @@
+build/
+__pycache__/
+esp32/.pio/

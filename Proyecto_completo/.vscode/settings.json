@@ -1,0 +1,7 @@
+{
+    // Python con casadi, acados_template y sympy (venv de la instalacion de acados).
+    "python.defaultInterpreterPath": "C:/Users/fuent/acados/venv/Scripts/python.exe",
+    "python.analysis.extraPaths": [
+        "C:/Users/fuent/acados/interfaces/acados_template"
+    ]
+}

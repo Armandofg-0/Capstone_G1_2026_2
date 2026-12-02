@@ -1,0 +1,521 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%  EL DASHBOARD, EXPLICADO SENCILLO
+%%  Hilo: que es -> el lazo deja el cuadro y sigue (triple buffer) -> el hilo
+%%  del dashboard (video a su ritmo, paneles y salud) -> el servidor (descartar,
+%%  nunca encolar) -> lo que viaja por la red -> los datos de un cuadro -> la
+%%  pagina (capas, paneles, cuanto atrasa el video) -> los pedidos de la pagina
+%%  -> resumen.
+%%  Los detalles de implementacion van comentados en los archivos de esta
+%%  carpeta, que citan las secciones por su titulo.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\documentclass[letterpaper,11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{siunitx}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{booktabs,tabularx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,babel}
+\usepackage[margin=2.2cm,top=2.6cm,bottom=2.4cm]{geometry}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+
+\title{\textbf{El dashboard, explicado sencillo}}
+\author{Plataforma de dos grados de libertad para seguimiento de objetos}
+\date{}
+
+\begin{document}
+\maketitle
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Qué es el dashboard}
+\label{sec:que}
+
+El dashboard es \textbf{la ventana al interior de la plataforma}: una página web
+que sirve la propia Raspberry Pi y que se abre desde cualquier navegador de la
+red, sin instalar nada. Muestra el video de la cámara con lo que el programa
+ve dibujado encima (dónde detectó el blanco, dónde lo estima, qué planea el
+controlador), paneles con los números de cada etapa y la salud de la Pi. Desde
+la misma página se cambia el nivel de operación, se calibran la cámara y los
+ejes, se guardan ajustes y se hace la parada de emergencia.
+
+Mostrar todo eso no puede costarle nada al lazo de control, que tiene
+$33$~ms por cuadro (a los $30$~fps de \texttt{[vivo] fps}). Una red lenta o un
+navegador colgado no deben atrasar ni un cuadro. Por eso el dashboard se
+construye alrededor de dos ideas, que ordenan el resto del documento:
+\begin{enumerate}[nosep,leftmargin=*]
+\item \textbf{el lazo deja su cuadro y sigue}: nunca espera al dashboard;
+\item \textbf{se descarta, nunca se encola}: si algo se atrasa, se pierde lo
+      viejo, para que lo que se ve sea siempre lo más reciente.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>={Stealth[length=2.2mm]},
+  caja/.style={draw,rounded corners,minimum height=0.9cm,align=center,
+               font=\small},
+  lab/.style={font=\scriptsize,align=center}]
+\node[caja] (lazo) {hilo del lazo\\ \scriptsize cuadro y datos};
+\node[caja,right=0.9cm of lazo] (tb) {triple\\ buffer};
+\node[caja,right=0.9cm of tb] (pub) {hilo del dashboard\\
+  \scriptsize JPEG $\cdot$ paneles $\cdot$ servidor};
+\node[caja,right=2.0cm of pub,minimum height=1.3cm] (nav) {navegador};
+\draw[->] (lazo) -- node[lab,above] {deja} (tb);
+\draw[->] (tb) -- node[lab,above] {toma} (pub);
+\draw[->] ([yshift=9pt]pub.east) -- node[lab,above] {video}
+  ([yshift=9pt]pub.east -| nav.west);
+\draw[->] (pub.east) -- (pub.east -| nav.west);
+\node[lab,fill=white,inner sep=1pt] at ($(pub.east)!0.5!(pub.east -| nav.west)$)
+  {paneles};
+\draw[<-] ([yshift=-9pt]pub.east) -- node[lab,below] {pedidos}
+  ([yshift=-9pt]pub.east -| nav.west);
+\draw[->] (pub.south) |- ++(0,-0.8) -| node[lab,below,pos=0.25]
+  {el lazo lee los pedidos al comienzo de cada vuelta} (lazo.south);
+\end{tikzpicture}
+\caption{Las piezas del dashboard. La única línea que toca al lazo es
+``deja'': escribir en el triple buffer, sin esperar a nadie.}
+\label{fig:piezas}
+\end{figure}
+
+En \texttt{torreta.ini} el dashboard viene apagado
+(\texttt{[dashboard] habilitado = false}) y escuchando solo en la propia
+máquina (\texttt{escucha = 127.0.0.1}), que es lo seguro para pruebas en el
+PC. En la Pi lo enciende el servicio del sistema, que arranca el programa
+con \texttt{habilitado} en verdadero y \texttt{escucha} en
+\texttt{0.0.0.0}, para que lo atienda toda la red. La página queda en el
+puerto $8080$ (\texttt{[dashboard] puerto}).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{El lazo deja el cuadro y sigue}
+\label{sec:triple}
+
+En cada vuelta, el lazo del modo vivo (\texttt{vivo\_sencillo.pdf}) termina
+\textbf{publicando} el cuadro: la imagen y un registro con todo lo que pasó en
+él. Publicar no comprime, no dibuja y no toca la red: solo deja ambas cosas en
+una caja compartida y vuelve. Ni siquiera copia la imagen; deja una
+referencia a ella, lo que es posible porque la fuente entrega una imagen nueva
+por cuadro y no vuelve a escribir sobre las anteriores. Cuánto tarda publicar
+se mide en cada cuadro: en el PC son unos pocos microsegundos, frente a los
+$33$~ms del período.
+
+La caja compartida es un \textbf{triple buffer}. Tiene tres ranuras, y en cada
+momento cada una tiene un solo dueño (figura~\ref{fig:triple}):
+\begin{itemize}[nosep,leftmargin=*]
+\item una es del \textbf{lazo}, que escribe en ella cuando quiere;
+\item otra es del \textbf{dashboard}, que lee de ella cuando quiere;
+\item la tercera está \textbf{al medio}, con una marca que dice si trae algo
+      nuevo.
+\end{itemize}
+Al terminar de escribir, el lazo cambia su ranura por la del medio, en una
+sola operación del procesador, y marca ``nuevo''. Al leer, el dashboard hace lo
+mismo desde su lado, si hay algo nuevo. Ninguno espera al otro y nadie lee una
+ranura a medio escribir. Si el lazo publica dos veces antes de que el dashboard
+lea, la primera publicación se pierde: es justo lo que se quiere, porque
+importa el cuadro más reciente, no todos.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>={Stealth[length=2.2mm]},
+  ran/.style={draw,rounded corners,minimum width=2.1cm,minimum height=0.9cm,
+              align=center,font=\small},
+  lab/.style={font=\scriptsize,align=center}]
+\node[ran,fill=orange!15] (e) {ranura\\ del lazo};
+\node[ran,fill=gray!12,right=3.6cm of e] (m) {ranura\\ del medio};
+\node[ran,fill=blue!12,right=3.6cm of m] (l) {ranura del\\ dashboard};
+\draw[<->] (e) -- node[lab,above=2pt] {escribir:\\ cambia y marca ``nuevo''} (m);
+\draw[<->] (m) -- node[lab,above=2pt] {leer, si hay algo nuevo:\\ cambia y
+  borra la marca} (l);
+\end{tikzpicture}
+\caption{El triple buffer. Escribir y leer son intercambios con la ranura del
+medio; ninguno de los dos espera.}
+\label{fig:triple}
+\end{figure}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{El hilo del dashboard}
+\label{sec:hilo}
+
+Todo el trabajo pesado lo hace un hilo aparte, el \textbf{publicador}. Da
+vueltas sin parar, y en cada una:
+\begin{enumerate}[nosep,leftmargin=*]
+\item toma lo último que dejó el lazo, si hay algo nuevo;
+\item si alguien está mirando el video y al cuadro le toca su turno, lo
+      comprime a JPEG \textbf{una sola vez} y se lo entrega al servidor, que lo
+      reparte a todos los navegadores;
+\item cada cierto tiempo, publica los paneles;
+\item atiende la red: acepta conexiones, lee pedidos y envía lo pendiente;
+\item deja los pedidos de la página donde el lazo los pueda leer
+      (sección~\ref{sec:pedidos}).
+\end{enumerate}
+Si en una vuelta no hubo nada que hacer, duerme unos $2$~ms, para no ocupar un
+núcleo de la Pi en esperar.
+
+\subsection{El video, a su ritmo}
+\label{sec:ritmo}
+
+El video tiene un tope de cuadros por segundo, $30$ (\texttt{[dashboard]
+fps\_max}), con una calidad JPEG de $80$ sobre $100$ (\texttt{calidad\_jpeg}).
+El tope parece trivial cuando la cámara también da $30$, pero hay que fijar
+bien \emph{desde cuándo} se cuenta el turno del siguiente cuadro. Si se
+contara $33$~ms desde el último envío, cada cuadro que llega un poco tarde
+(los cuadros nunca llegan exactamente cada $33$~ms) correría el turno del
+siguiente, y con tope y cámara a la misma tasa se acabaría esperando o
+descartando cuadros sin necesidad.
+
+Por eso los turnos siguen una \textbf{grilla fija} de período $1/30$~s, como
+un metrónomo: tras cada envío el turno avanza un período, sin importar si el
+cuadro llegó un poco tarde. La grilla nunca queda más de un período atrás del
+presente; así, después de una pausa, no se intenta recuperar con una ráfaga
+de cuadros viejos. A lo más salen dos seguidos (uno atrasado y el de su turno)
+y en promedio nunca más de $30$ por segundo.
+
+\subsection{Los paneles y la salud de la Pi}
+\label{sec:paneles_hilo}
+
+Los paneles no necesitan $30$ actualizaciones por segundo: el ojo no las lee.
+Salen a $10$~Hz (\texttt{[dashboard] hz\_paneles}) en un \textbf{evento} que
+junta tres cosas: el registro del último cuadro, la salud de la Pi y las
+estadísticas del propio dashboard (clientes conectados, cuadros enviados y
+descartados, cuánto se acumuló por cliente).
+
+La \textbf{salud} es el uso de cada núcleo, la memoria, la temperatura y si la
+Pi está bajando su frecuencia por calor o por falta de voltaje
+(\emph{throttling}). Todo sale de archivos que el sistema mantiene al día; no
+se lanza ningún programa externo, porque eso podría tardar y este mismo hilo
+atiende el video. La temperatura y el \emph{throttling} solo existen en la Pi:
+en el PC de desarrollo aparecen como ``no disponible''.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{El servidor: descartar, nunca encolar}
+\label{sec:servidor}
+
+El servidor web es propio, escrito en C, y vive entero en el hilo del
+dashboard. Se podría haber usado una biblioteca, pero las de uso general
+\textbf{encolan}: si un navegador recibe más lento de lo que se le manda, los
+cuadros se acumulan en camino y el video se va atrasando segundo a segundo.
+Aquí se hace lo contrario.
+
+\paragraph{Una trama en curso y una siguiente.} Por cada navegador, el
+servidor guarda a lo más dos tramas (figura~\ref{fig:descarte}): la que está
+saliendo, \textbf{en curso}, y la que viene, \textbf{siguiente}. Cuando llega
+un cuadro nuevo, \textbf{reemplaza} al que todavía no empezó a salir, y ese
+cuenta como descartado. Lo que ya empezó a salir nunca se corta, porque el
+navegador recibiría un cuadro roto. Así, lo que se acumula por navegador es a
+lo más el resto de un cuadro más un cuadro entero, sin importar cuán lenta sea
+su conexión. Un navegador lento ve menos cuadros, pero siempre recientes, y no
+atrasa a los demás.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>={Stealth[length=2.2mm]},
+  tr/.style={draw,rounded corners,minimum width=1.9cm,minimum height=0.8cm,
+             font=\small,align=center},
+  lab/.style={font=\scriptsize,align=center}]
+\node[tr,fill=green!12] (c) {cuadro $k$\\ \scriptsize en curso};
+\node[tr,fill=gray!12,right=0.5cm of c] (s) {cuadro $k{+}1$\\
+  \scriptsize siguiente};
+\node[tr,fill=orange!15,right=2.2cm of s] (n) {cuadro $k{+}2$\\
+  \scriptsize recién llegado};
+\node[lab,left=0.4cm of c] (nav) {hacia el\\ navegador};
+\draw[->] (c) -- (nav);
+\draw[->] (n) -- node[lab,above] {lo reemplaza} (s);
+\node[lab,below=0.35cm of s] {$k{+}1$ se descarta};
+\node[lab,below=0.35cm of c] {nunca se corta};
+\end{tikzpicture}
+\caption{Lo que guarda el servidor por cada navegador. El cuadro nuevo pisa al
+que no ha empezado a salir.}
+\label{fig:descarte}
+\end{figure}
+
+\paragraph{Un cuadro, una copia.} El cuadro comprimido se copia una vez y
+todos los navegadores comparten esa copia; se libera cuando el último termina
+de enviarlo. Comprimir y copiar no crece con el número de navegadores.
+
+\paragraph{Colas cortas también en el sistema.} El sistema operativo tiene su
+propia cola de envío por conexión, que también puede guardar cuadros viejos.
+El servidor la achica a $64$~kB, para que el atraso no se esconda ahí, y
+desactiva la espera con que el sistema junta envíos chicos, que atrasaría
+unos $40$~ms cada evento de los paneles.
+
+\paragraph{Sin esperas.} Ninguna operación de red deja al hilo esperando: si no
+se puede enviar o leer en ese momento, se reintenta en la vuelta siguiente. En
+cada vuelta el servidor pregunta, de una vez y con un plazo máximo, qué
+conexiones tienen algo que leer o espacio para escribir, y avanza un poco en
+cada una.
+
+\paragraph{Cuántos a la vez.} Se aceptan hasta $4$ pestañas (\texttt{[dashboard]
+clientes\_max}); cada una abre un canal de video y otro de paneles, y la que
+sobra recibe una respuesta de ``servicio no disponible''. Aparte hay lugar para
+$8$ conexiones de paso (pedidos sueltos), y si se agotan, la más antigua cede
+el suyo: los navegadores abren conexiones por adelantado que a veces nunca
+usan, y no deben bloquear a las nuevas.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Lo que viaja por la red}
+\label{sec:red}
+
+La página habla con el servidor por HTTP, el idioma de la web: el navegador
+manda un pedido de texto (``dame \texttt{/video}'') y el servidor responde. El
+servidor entiende lo mínimo: el método, la ruta y el largo del cuerpo; el resto
+se ignora. Cada pedido se revisa carácter por carácter, para que un mensaje
+raro no pueda desbordar nada. Hay tres tipos de conversación
+(tabla~\ref{tab:rutas}).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Ruta} & \textbf{Qué hace} \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Respuestas que no terminan}} \\
+\texttt{/video} & un cuadro tras otro, cada uno con sus datos \\
+\texttt{/eventos} & los paneles, $10$ veces por segundo \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Preguntas}} \\
+\texttt{/} & la página misma, que va dentro del programa \\
+\texttt{/hora} & la hora del programa (sección~\ref{sec:edad}) \\
+\texttt{/sistema} & cómo arrancó el programa: perfil, nivel, ajustes y el
+  sondeo de la ESP32 \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Pedidos} (sección~\ref{sec:pedidos})} \\
+\texttt{/nivel} & cambiar de nivel, entre $0$ y $3$ \\
+\texttt{/seleccion} & el recuadro del perfil \texttt{general} \\
+\texttt{/calibracion} & un comando para la ESP32 \\
+\texttt{/camara} & capturar, calcular o borrar la calibración de la cámara \\
+\texttt{/ajustes} & guardar ajustes y reiniciar \\
+\texttt{/reiniciar} & reiniciar el programa o la Pi, apagarla o arrancar en el
+  nivel $4$ \\
+\bottomrule
+\end{tabularx}
+\caption{Las rutas del servidor.}
+\label{tab:rutas}
+\end{table}
+
+\paragraph{El video y sus datos, juntos.} Cada trama de \texttt{/video} lleva
+una cabecera de $12$ bytes (una marca y los largos de las dos partes), el
+registro del cuadro y su JPEG. Viajar juntos tiene una razón: lo que se dibuja
+encima de la imagen (la detección, la estimación, el plan) queda
+\textbf{sincronizado por construcción} con el cuadro al que corresponde. Si los
+datos fueran por otro canal, un retraso distinto en cada uno haría que el
+círculo de la detección apareciera corrido respecto del blanco.
+
+\paragraph{Los paneles, aparte.} \texttt{/eventos} usa un formato estándar de
+los navegadores (\emph{server-sent events}): una conexión abierta por la que
+llegan mensajes de texto, que el navegador vuelve a abrir solo si se corta.
+Los paneles no necesitan ir pegados a un cuadro, así que van aparte y más
+lento.
+
+\paragraph{Un mismo programa en el PC y en la Pi.} Windows y Linux manejan las
+conexiones de red casi igual, pero con nombres y detalles distintos. Una capa
+delgada esconde esas diferencias, para que el servidor sea uno solo y se pruebe
+en el PC tal como corre en la Pi.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Los datos de un cuadro}
+\label{sec:datos}
+
+El registro que el lazo publica con cada imagen junta, en una sola estructura,
+lo que conviene ver de ese cuadro. Cada bloque vale desde el nivel en que
+existe la etapa que lo produce (tabla~\ref{tab:datos}); lo que no hay en un
+cuadro, como $z$ cuando no se detectó nada, queda marcado como ``sin dato'' y
+la página no lo dibuja.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}c>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Desde} & \textbf{Qué trae} \\
+\midrule
+$0$ & índice $k$, instante de captura $t_{\text{SOF}}$, nivel, fuente y
+  perfil; la ESP32 en los niveles $0$ a $3$ (pose, límites, estado de su
+  calibración); la calibración de la cámara; los costos del lazo \\
+$1$ & percepción: estado del perfil, medición $z$, su $\sigma$, la confianza y
+  la ventana de búsqueda \\
+$2$ & estimación: si la medición se aceptó, el píxel predicho $\hat s$ y su
+  covarianza $S$, el NIS con su referencia y el umbral de la puerta, los pesos
+  y $\varphi_k$ \\
+$3$ & control: lo que devolvió el MPC (resuelto, sin blanco o falla del QP),
+  si está recuperándose de cotas que no puede cumplir, iteraciones y tiempo del
+  QP y el horizonte \\
+$4$ & comunicación: banderas del último estado de la ESP32 (sin plan,
+  frenando, drivers apagados); en la sombra del nivel $3$ solo el tamaño del
+  plan \\
+\bottomrule
+\end{tabularx}
+\caption{Lo que trae el registro de un cuadro, por nivel.}
+\label{tab:datos}
+\end{table}
+
+Para el navegador, el registro se convierte a JSON, un texto del tipo
+\texttt{\{"nis": 1.7, ...\}} que JavaScript lee directamente. La conversión se
+hace en un espacio fijo, sin pedir memoria, y lo que no es un número (un ``sin
+dato'') sale como \texttt{null}. Algunos campos viajan pero la página todavía
+no los muestra (si hay medición, si el EKF arrancó, $\varphi_k$, los fallos
+del EKF, el tiempo del QP y el del controlador completo); quedan
+disponibles para paneles futuros.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{La página}
+\label{sec:pagina}
+
+La página es un solo archivo, sin bibliotecas externas, que va dentro del
+programa al compilarlo: la Pi no necesita internet para servirla. Tiene una
+barra arriba (nivel, fuente, perfil, edad del video, fps, descartes y el botón
+de \textbf{parada}), el video a la izquierda y los paneles a la derecha. En una
+pantalla angosta, como la de un teléfono, los paneles pasan abajo del video.
+
+\subsection{El video y sus capas}
+\label{sec:capas}
+
+Cada cuadro se descomprime y se dibuja en un lienzo, y sobre él se pintan las
+\textbf{capas} con los datos que llegaron pegados al cuadro
+(tabla~\ref{tab:capas}). Cada capa se puede ocultar desde el menú ``Capas'' y
+aparece solo desde el nivel en que tiene sentido. Si los cuadros llegan más
+rápido de lo que el navegador los dibuja, se dibuja el último y los demás se
+descartan, con la misma lógica que en el servidor.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}Xc@{}}
+\toprule
+\textbf{Capa} & \textbf{Qué muestra} & \textbf{Desde} \\
+\midrule
+cruz $s^\ast$ & el píxel donde se quiere el blanco, el centro óptico & $0$ \\
+cruz chica y círculo & la medición $z$, con un círculo de radio $\sigma$ &
+  $1$ \\
+rectángulo punteado & la ventana donde el seguidor busca & $1$ \\
+punto y elipse & la estimación $\hat s$ y la puerta $\chi^2$ del EKF: una
+  medición fuera de la elipse se rechaza & $2$ \\
+línea con puntos & el horizonte del MPC: hacia dónde quedará el blanco en
+  cada paso del plan & $3$ \\
+\bottomrule
+\end{tabularx}
+\caption{Las capas sobre el video.}
+\label{tab:capas}
+\end{table}
+
+El horizonte se dibuja en ``píxeles de rumbo'': la dirección del blanco
+predicho vista desde la cámara en cada paso del plan. Se parece mucho a un
+píxel, pero no es exactamente uno, y por eso la leyenda lo marca como
+aproximado.
+
+\subsection{Los paneles}
+\label{sec:paneles}
+
+Los paneles llegan por \texttt{/eventos} y cada uno se apaga (se ve gris)
+cuando el nivel no alcanza para su etapa. Se dejaron solo los números que se
+miran durante la operación:
+\begin{itemize}[nosep,leftmargin=*]
+\item \textbf{Latencia}: la edad del video (sección~\ref{sec:edad}), con su
+      curva de los últimos $10$~s, y los cuadros por segundo recibidos;
+\item \textbf{Percepción}: estado del perfil;
+\item \textbf{Equipo}: CPU por núcleo, memoria, temperatura y
+      \emph{throttling}.
+\end{itemize}
+Además, el panel \textbf{Sistema} resume si todo está en orden (cámara,
+temperatura, alimentación, ESP32 y sus sensores), y hay dos paneles de
+calibración, uno para los ejes y el nivel $4$ y otro para la cámara.
+
+\subsection{Cuánto atrasa el video}
+\label{sec:edad}
+
+El número que más importa del dashboard es la \textbf{edad} de lo que se ve:
+cuánto pasó desde que se capturó el cuadro hasta que apareció en pantalla. El
+cuadro trae su instante de captura, pero medido con el reloj del programa en
+la Pi, y el navegador tiene su propio reloj. Para restarlos hay que saber
+cuánto se desfasan.
+
+La página lo estima como en la sincronización con la ESP32
+(\texttt{perdida.pdf}): pregunta la hora a \texttt{/hora}, anota cuándo salió
+y cuándo volvió la pregunta, y supone que la respuesta se escribió a mitad de
+camino. Entre $5$ preguntas se queda con la de viaje más corto, que es la de
+menor error, y repite cada $10$~s. Con ese desfase, la edad de cada cuadro es
+la hora a la que se dibujó menos su instante de captura. La barra muestra la
+última edad y su percentil $99$ en los últimos $10$~s.
+
+Una advertencia: el instante de captura es el $t_{\text{SOF}}$ \emph{estimado}
+del modo vivo, la llegada del cuadro al programa menos una latencia nominal que
+en \texttt{torreta.ini} vale $0$ (\texttt{[vivo] latencia\_nominal};
+\texttt{vivo\_sencillo.pdf}, ``De dónde vienen los cuadros''). Mientras esa
+latencia no se mida, la edad que muestra la página empieza a contar cuando el
+cuadro llega al programa, y no incluye lo que tarda la cámara en entregarlo.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Los pedidos de la página}
+\label{sec:pedidos}
+
+La página también manda: cambiar de nivel, marcar un recuadro, calibrar.
+Ninguno de esos pedidos se aplica en el hilo del dashboard. El servidor solo
+\textbf{revisa} que el pedido tenga sentido (un nivel entre $0$ y $3$, cuatro
+números para el recuadro, un comando de la ESP32 de los conocidos y un ángulo
+de a lo más $360^\circ$), lo \textbf{anota} y responde. El lazo lo lee al
+comienzo de su vuelta siguiente y decide (\texttt{vivo\_sencillo.pdf}, ``Lo que
+pasa alrededor del bucle''). Así el lazo sigue siendo el único que toca su
+propio estado, y un pedido nunca lo encuentra a mitad de un cuadro. Si llegan
+dos pedidos del mismo tipo antes de que el lazo lea, vale el último.
+
+\paragraph{Los pedidos.}
+\begin{itemize}[nosep,leftmargin=*]
+\item \textbf{Nivel} ($0$ a $3$), en caliente. Si el programa arrancó en el
+      nivel $4$, el nivel queda \textbf{bloqueado}: el servidor rechaza los
+      pedidos de nivel y la página muestra un candado en vez del selector. Los
+      demás pedidos siguen valiendo, porque la parada y el reinicio tienen que
+      funcionar justamente en el nivel $4$.
+\item \textbf{Recuadro} del perfil \texttt{general}: se arrastra sobre el video
+      (al menos $8$~px por lado) y se manda en píxeles del cuadro
+      (\texttt{percepcion\_sencillo.pdf}, ``Un recuadro elegido por el
+      usuario'').
+\item \textbf{Calibración de los ejes}: entrar y salir del modo calibración,
+      mover un eje, fijar el cero y los límites, probar el sentido y guardar.
+\item \textbf{Calibración de la cámara}: capturar fotos de un tablero, calcular
+      los intrínsecos o borrar las fotos (solo en el nivel $0$). Los
+      intrínsecos nuevos se guardan como ajustes.
+\item \textbf{Parada de emergencia}: la Pi deja de enviar planes y la ESP32
+      frena sola al agotarse el vigente (la UART solo lleva planes y
+      estados), sin pedir confirmación, en cualquier nivel.
+\end{itemize}
+
+\paragraph{Ajustes y reinicios.} Lo que cambia la configuración nunca se
+aplica en caliente. Guardar ajustes escribe \texttt{config/ajustes.ini}, solo
+con claves de una lista permitida y valores sin caracteres que puedan romper
+el archivo, y lo hace de una vez (se escribe un archivo temporal y se
+renombra), para que un corte de luz deje el archivo viejo o el nuevo, nunca uno
+a medias. Después, el programa termina con un código que le dice al servicio
+del sistema qué hacer: relanzarlo, reiniciar la Pi o apagarla. Arrancar en el
+nivel $4$ sigue el mismo camino, pero el lazo lo acepta solo si la ESP32 está
+lista (\texttt{vivo\_sencillo.pdf}, ``Encender por partes: los niveles''); la
+página revisa las mismas condiciones para avisar antes por qué no se puede.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{En resumen}
+\label{sec:resumen}
+
+\begin{enumerate}[nosep,leftmargin=*]
+\item \textbf{El lazo no espera}: publica dejando el cuadro en un triple
+      buffer, en microsegundos, y sigue.
+\item \textbf{Un hilo aparte hace el trabajo}: comprime el JPEG una vez, a lo
+      más $30$ por segundo con una grilla fija, arma los paneles a $10$~Hz y
+      atiende la red.
+\item \textbf{Descartar, nunca encolar}: por navegador hay a lo más un cuadro
+      saliendo y uno esperando; el nuevo pisa al que espera.
+\item \textbf{Video y datos viajan juntos}: lo dibujado encima del video
+      corresponde siempre a ese cuadro.
+\item \textbf{La edad se mide}: la página estima el desfase de relojes y
+      muestra cuánto atrasa lo que se ve.
+\item \textbf{Los pedidos los decide el lazo}: el servidor solo revisa y anota;
+      lo que cambia la configuración pasa por un reinicio.
+\end{enumerate}
+En una línea: el dashboard es una ventana que nunca empaña lo que muestra;
+prefiere perder un cuadro antes que mostrar uno viejo, y nunca le quita un
+milisegundo al lazo.
+
+\end{document}

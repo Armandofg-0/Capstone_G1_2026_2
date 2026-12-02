@@ -1,0 +1,26 @@
+# Arranque automatico del programa de la Raspberry (pi/main.cpp). Es el mismo esquema que el del
+# proyecto anterior (~/control/tools/pi/torreta.service): reemplaza a ese servicio, no convive con el.
+#
+# Instalar (con el proyecto en ~/nmpc_portable y compilado en build/):
+#   sudo systemctl disable --now torreta            # el servicio anterior, si esta
+#   sudo cp config/torreta.service /etc/systemd/system/torreta.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now torreta
+#
+# Codigos de salida: 3 = reinicio del programa pedido desde el dashboard (Restart=always lo
+# relanza); 4 = reiniciar la Pi y 6 = apagarla (lo hace ExecStopPost, que con "+" corre como root).
+[Unit]
+Description=Torreta pan-tilt (camara, EKF + MPC y dashboard)
+After=cpu-performance.service network-online.target
+Wants=cpu-performance.service network-online.target
+
+[Service]
+User=armandofg-0
+WorkingDirectory=/home/armandofg-0/nmpc_portable
+ExecStart=/home/armandofg-0/nmpc_portable/build/torreta
+ExecStopPost=+/bin/sh -c 'if [ "$EXIT_STATUS" = 4 ]; then systemctl reboot; elif [ "$EXIT_STATUS" = 6 ]; then systemctl poweroff; fi'
+Restart=always
+RestartSec=2
+SuccessExitStatus=3 4 6
+
+[Install]
+WantedBy=multi-user.target
