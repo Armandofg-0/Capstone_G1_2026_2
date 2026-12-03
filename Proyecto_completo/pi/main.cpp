@@ -473,11 +473,8 @@ extern const unsigned char pagina_html[];
 extern const size_t pagina_html_n;
 }
 
-// Globales que declara pi/1_percepcion/detector.h. Los cuadros llegan por procesarImagen: la
-// fuente propia del detector no se usa.
+// Parametros del detector (pi/1_percepcion/detector.h), leidos de vivo.cvproj.
 Parametros gParametros;
-int FUENTE_FRAME = 0;
-char *NOMBRE_ARCHIVO = nullptr;
 
 
 namespace {
@@ -504,10 +501,13 @@ struct Config {
     ConfigEKF ekf;
     ParamsDashboard dash;
     int nivel = 0;
+    char perfil[8] = "laser"; // laser (detector cvproj); avion y general, por implementar
     char puerto[64] = "/dev/serial0";
     int ancho = 640, alto = 480;
     double fps = 50;
     char camara[256] = "";
+    int shutter = 10000;     // exposicion con que parte la camara; despues la ajusta el detector
+    double ganancia = 8;
     double latencia_camara = 0;
     char cvproj[256] = "config/cvproj.txt";
     double sigma_px = 1.5;
@@ -586,15 +586,29 @@ bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Conf
     ini_leer_int(&ini, "vivo.ancho", &c.ancho);
     ini_leer_int(&ini, "vivo.alto", &c.alto);
     ini_leer_texto(&ini, "vivo.camara", c.camara, sizeof c.camara);
+    ini_leer_int(&ini, "vivo.shutter", &c.shutter);
+    ini_leer_double(&ini, "vivo.ganancia", &c.ganancia);
     ini_leer_double(&ini, "vivo.latencia_camara", &c.latencia_camara);
     ini_leer_texto(&ini, "vivo.cvproj", c.cvproj, sizeof c.cvproj);
     ini_leer_double(&ini, "vivo.sigma_px", &c.sigma_px);
+    ini_leer_texto(&ini, "vivo.perfil", c.perfil, sizeof c.perfil);
+    if (std::strcmp(c.perfil, "laser") != 0) {
+        const bool futuro = !std::strcmp(c.perfil, "avion") || !std::strcmp(c.perfil, "general");
+        std::fprintf(stderr, "torreta: vivo.perfil = %s %s\n", c.perfil,
+                     futuro ? "todavia no esta implementado (por ahora solo laser)" : "no existe (laser, avion o general)");
+        ok = false;
+    }
     if (c.nivel < 0 || c.nivel > 4) {
         std::fprintf(stderr, "torreta: vivo.nivel = %d (va de 0 a 4)\n", c.nivel);
         ok = false;
     }
     if (c.ancho != 640 || c.alto <= 0 || c.alto % 2) {
         std::fprintf(stderr, "torreta: el detector trabaja a 640 px de ancho y el alto tiene que ser par\n");
+        ok = false;
+    }
+    if (std::strstr(c.camara, "--shutter") || std::strstr(c.camara, "--gain")) {
+        std::fprintf(stderr, "torreta: vivo.camara no lleva --shutter ni --gain: van en vivo.shutter y vivo.ganancia"
+                             " (el detector los ajusta)\n");
         ok = false;
     }
 
@@ -643,28 +657,45 @@ std::vector<std::string> leerAjustes(const char *ruta)
 
 //--------------------------------------------------------------------------------------------------
 // Camara de la Pi: rpicam-vid entrega YUV420 crudo por un pipe. Sin SensorTimestamp: la captura es
-// la llegada menos la latencia supuesta.
+// la llegada menos la latencia supuesta. rpicam-vid no cambia la exposicion en marcha: para eso se
+// reinicia (reabrir).
 
 class Camara {
 public:
-    ~Camara()
-    {
-        if (pipe_) pclose(pipe_);
-    }
-    bool abrir(int ancho, int alto, double fps, const char *opciones)
+    ~Camara() { cerrar(); }
+    bool abrir(int ancho, int alto, double fps, const char *opciones, const Exposicion &e)
     {
         ancho_ = ancho;
         alto_ = alto;
-        char cmd[512];
+        fps_ = fps;
+        opciones_ = opciones;
+        char cmd[640];
         std::snprintf(cmd, sizeof cmd,
-                      "rpicam-vid -n -t 0 --codec yuv420 --flush --width %d --height %d --framerate %g %s -o - " SIN_STDERR,
-                      ancho, alto, fps, opciones);
+                      "rpicam-vid -n -t 0 --codec yuv420 --flush --width %d --height %d --framerate %g"
+                      " --shutter %d --gain %.1f %s -o - " SIN_STDERR,
+                      ancho, alto, fps, e.shutter, e.ganancia, opciones);
 #ifdef _WIN32
         pipe_ = popen(cmd, "rb");
 #else
         pipe_ = popen(cmd, "r");
 #endif
         return pipe_ != nullptr;
+    }
+    // Otra exposicion. Se botan los primeros cuadros, mientras la camara aplica los controles.
+    bool reabrir(const Exposicion &e)
+    {
+        cerrar();
+        if (!abrir(ancho_, alto_, fps_, opciones_.c_str(), e)) return false;
+        cv::Mat descarte;
+        for (int i = 0; i < 2; ++i)
+            if (!siguiente(descarte)) return false;
+        return true;
+    }
+    // Al cerrar el pipe rpicam-vid termina; pclose espera a que suelte la camara.
+    void cerrar()
+    {
+        if (pipe_) pclose(pipe_);
+        pipe_ = nullptr;
     }
     // Un cuadro nuevo en bgr (un cv::Mat nuevo por cuadro: el publicador conserva el anterior).
     // false si rpicam-vid termino.
@@ -680,6 +711,8 @@ public:
 private:
     std::FILE *pipe_ = nullptr;
     int ancho_ = 0, alto_ = 0;
+    double fps_ = 0;
+    std::string opciones_;
 };
 
 //--------------------------------------------------------------------------------------------------
@@ -735,17 +768,19 @@ private:
 };
 
 //--------------------------------------------------------------------------------------------------
-// Detector cvproj con sus parametros en config/cvproj.txt (se recargan si cambia el archivo).
+// Detector cvproj con sus parametros en config/cvproj.txt (se recargan si cambia el archivo). El
+// detector tambien ajusta la exposicion: ver exposicionPedida.
 
 class Deteccion {
 public:
-    explicit Deteccion(const char *archivo) : archivo_(archivo)
+    Deteccion(const char *archivo, double fps, const Exposicion &inicial) : archivo_(archivo)
     {
         recargarSiCambio();
         if (mtime_ == 0) { // sin archivo: se crea con los valores por defecto
             gParametros.escribirArchivo(archivo_);
             recargarSiCambio();
         }
+        det_.iniciarCamara(fps, inicial);
     }
     // Detecta en el cuadro completo. Devuelve si hubo laser; z, confianza y caja del ganador.
     bool procesar(const cv::Mat &bgr, double z[2], double &confianza, double caja[4])
@@ -754,8 +789,8 @@ public:
             desde_revision_ = 0;
             recargarSiCambio();
         }
-        const Candidato g = det_.procesarImagen(bgr);
-        const int n = (int)det_.ultimosCandidatos().size();
+        const Candidato g = det_.procesar(bgr);
+        const int n = (int)det_.candidatos().size();
         if (!g.esLaser) {
             std::snprintf(estado_, sizeof estado_, "BUSCANDO (%d cand)", n);
             return false;
@@ -767,10 +802,13 @@ public:
         caja[0] = g.x - r;
         caja[1] = g.y - r;
         caja[2] = caja[3] = 2 * r;
-        std::snprintf(estado_, sizeof estado_, "LASER %.0f pts (%d)", g.puntaje, n);
+        std::snprintf(estado_, sizeof estado_, "LASER %.0f pts (%d)%s", g.puntaje, n, g.enPuerta ? " P" : "");
         return true;
     }
     void dibujar(cv::Mat &img) const { det_.dibujar(img); }
+    void fijarPuerta(const double s[2], const double S[4], double chi2) { det_.fijarPuerta(s, S, chi2); }
+    // true si el detector pide otra exposicion (hay que reiniciar la camara con e)
+    bool exposicionPedida(Exposicion &e) { return det_.exposicionPedida(e); }
     const char *estado() const { return estado_; }
 
 private:
@@ -782,7 +820,7 @@ private:
         if (t == mtime_) return;
         mtime_ = t;
         gParametros.leerArchivo(archivo_);
-        std::fprintf(stderr, "cvproj: parametros de %s (umbral %d)\n", archivo_.c_str(), gParametros.umbralGrisMin);
+        std::fprintf(stderr, "cvproj: parametros de %s\n", archivo_.c_str());
     }
     std::string archivo_;
     DetectorLaser det_;
@@ -807,7 +845,7 @@ std::string jsonTexto(const std::string &s)
 std::string jsonSistema(const Config &c, bool abierto, const Torreta &t)
 {
     char num[256];
-    std::string j = "{\"perfil\":\"cvproj\",\"perfil_ekf\":\"singer\",\"fuente\":\"picam\"";
+    std::string j = "{\"perfil\":" + jsonTexto(c.perfil) + ",\"perfil_ekf\":\"singer\",\"fuente\":\"picam\"";
     std::snprintf(num, sizeof num, ",\"nivel\":%d,\"fps\":%.1f,\"puerto\":", c.nivel, c.fps);
     j += num + jsonTexto(c.puerto) + ",\"ajustes\":{";
     for (size_t i = 0; i < c.ajustables.size(); ++i)
@@ -840,7 +878,7 @@ const char *motivoNoNivel4(int fd, const Torreta &t, double ahora)
     if (fd < 0) return "la UART no esta abierta";
     if (t.hist_n == 0 || ahora - t.t_llegada > REGISTRAR_ESP_VIGENTE) return "sin telemetria reciente de la ESP32";
     const Estado &e = t.hist[(t.hist_pos + TORRETA_HISTORIA - 1) % TORRETA_HISTORIA];
-    if (e.banderas & ESTADO_DRIVERS_OFF) return "drivers apagados (un eje salio de su recorrido)";
+    if (e.banderas & (ESTADO_SIN_ENC_PAN | ESTADO_SIN_ENC_TILT)) return "un encoder no responde";
     return nullptr;
 }
 
@@ -910,9 +948,12 @@ int main(int argc, char **argv)
         }
     }
 
-    Deteccion det(cfg.cvproj);
+    Exposicion exposicion;
+    exposicion.shutter = cfg.shutter;
+    exposicion.ganancia = cfg.ganancia;
+    Deteccion det(cfg.cvproj, cfg.fps, exposicion);
     Camara cam;
-    if (!cam.abrir(cfg.ancho, cfg.alto, cfg.fps, cfg.camara)) {
+    if (!cam.abrir(cfg.ancho, cfg.alto, cfg.fps, cfg.camara, exposicion)) {
         std::fprintf(stderr, "torreta: no se pudo lanzar rpicam-vid\n");
         return 1;
     }
@@ -978,17 +1019,29 @@ int main(int argc, char **argv)
         d.nivel = nivel;
         d.bloqueado = bloqueado;
         std::snprintf(d.fuente, sizeof d.fuente, "picam");
-        std::snprintf(d.perfil, sizeof d.perfil, "cvproj");
+        std::snprintf(d.perfil, sizeof d.perfil, "%s", cfg.perfil);
         d.us_publicar = us_publicar;
 
-        // Nivel 1: deteccion.
+        // Reportes de la ESP32 llegados hasta ahora: la pose mas fresca para la puerta y el EKF.
+        lector.vaciar(tor);
+
+        // Nivel 1: deteccion. Desde el nivel 2 el detector busca primero donde el EKF espera el
+        // laser (torreta_puerta), con la pose del instante de captura.
         double z[2] = {NAN, NAN};
         bool hay_z = false;
         if (nivel >= 1) {
             const double t0 = reloj_pc_ms();
+            double s[2], S[4];
+            if (nivel >= 2 && !parado && torreta_puerta(&tor, t_captura, cfg.sigma_px, s, S))
+                det.fijarPuerta(s, S, EKF_CHI2_2);
             double confianza = NAN, caja[4];
             hay_z = det.procesar(bgr, z, confianza, caja);
             d.ms_percepcion = reloj_pc_ms() - t0;
+            Exposicion e;
+            if (det.exposicionPedida(e)) {
+                std::printf("camara: shutter %d us, ganancia %.1f (%s)\n", e.shutter, e.ganancia, e.motivo);
+                if (!cam.reabrir(e)) std::fprintf(stderr, "torreta: no se pudo reiniciar rpicam-vid\n");
+            }
             std::snprintf(d.estado_perfil, sizeof d.estado_perfil, "%s", det.estado());
             if (hay_z) {
                 d.z[0] = z[0];
@@ -999,7 +1052,8 @@ int main(int argc, char **argv)
             }
         }
 
-        // Niveles 2 a 4: EKF y MPC (torreta_cuadro); el plan sale por la UART solo en el 4.
+        // Niveles 2 a 4: EKF y MPC (torreta_cuadro); el plan sale por la UART solo en el 4. Antes,
+        // los reportes llegados durante la deteccion: el MPC parte del estado mas reciente.
         lector.vaciar(tor);
         int estado = 0, largo = 0;
         if (nivel >= 2 && !parado) {
@@ -1007,6 +1061,11 @@ int main(int argc, char **argv)
             const double t0 = reloj_pc_ms();
             estado = torreta_cuadro(&tor, t_captura, hay_z ? z : NULL, cfg.sigma_px, trama, &largo);
             d.ms_ctl = reloj_pc_ms() - t0;
+            // Latencia del plan, en el reloj de la ESP32: listo ahora, mas la trama por la UART y
+            // hasta 1 ms del tick de la ESP32. En sombra (nivel 3) mide lo mismo sin enviarlo.
+            if (nivel >= 3 && largo > 0)
+                d.ms_plan = (reloj_a_esp32(&tor.reloj, ahora_s()) - tor.t_estado_plan * 1e-6 +
+                             largo * 10.0 / TORRETA_BAUDIOS + 1e-3) * 1e3;
             if (nivel == 4 && largo > 0) {
                 if (uart_escribir(fd, trama, largo)) planes++;
             } else {

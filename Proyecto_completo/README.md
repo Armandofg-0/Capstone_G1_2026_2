@@ -14,7 +14,7 @@ cámara → 1_percepcion → 2_estimacion → 3_control → 4_torreta ═UART═
 | Carpeta | Qué hace |
 |---|---|
 | `pi/main.cpp` | El programa de la Raspberry: une 1 → 5 por cada cuadro, según el nivel (`vivo.nivel`) |
-| `pi/1_percepcion/` | Detector del láser (cvproj): píxel del blanco |
+| `pi/1_percepcion/` | Detector del láser (cvproj): píxel del blanco. Estado y pruebas: [docs/DETECTOR_LASER.md](docs/DETECTOR_LASER.md) |
 | `pi/2_estimacion/` | EKF con modelo de Singer: dónde está el blanco y cómo se mueve |
 | `pi/3_control/` | MPC lineal (acados): aceleraciones de pan y tilt |
 | `pi/4_torreta/` | Reloj de la ESP32, UART y EKF → MPC → trama del plan |
@@ -39,7 +39,7 @@ El programa (`build/torreta`) se compila solo si hay OpenCV. En Windows, `<acado
 
 ## En la Raspberry
 
-Con el proyecto en `~/nmpc_portable` y compilado: `sudo cp config/torreta.service /etc/systemd/system/ && sudo systemctl enable --now torreta`. El firmware se graba con `pio run -t upload` en `esp32/`.
+Con el proyecto en `~/Torreta_Final` y compilado: `sudo cp config/torreta.service /etc/systemd/system/ && sudo systemctl enable --now torreta`. El firmware se graba con `pio run -t upload` en `esp32/`.
 
 ## Regenerar el código
 

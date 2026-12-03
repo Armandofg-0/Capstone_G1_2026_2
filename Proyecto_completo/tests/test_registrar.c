@@ -129,12 +129,12 @@ static void esp32_vieja_y_banderas(void)
     iniciar();
     int largo = 0;
     const int estado = cuadro(&largo);
-    reportar(ESTADO_DRIVERS_OFF | EJ_FRENANDO);
+    reportar(ESTADO_SIN_ENC_PAN | EJ_FRENANDO);
     DatosCuadro d;
     datos_cuadro_vaciar(&d);
     registrar_torreta(&tor, 0, estado, largo, ahora(), &d);
     CHECK(d.esp_ok == 1);
-    CHECK(d.banderas_esp32 == (ESTADO_DRIVERS_OFF | EJ_FRENANDO));
+    CHECK(d.banderas_esp32 == (ESTADO_SIN_ENC_PAN | EJ_FRENANDO));
     datos_cuadro_vaciar(&d);
     registrar_torreta(&tor, 0, estado, largo, ahora() + 1.0, &d);
     CHECK(d.esp_ok == 0);

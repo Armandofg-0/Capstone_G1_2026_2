@@ -315,6 +315,9 @@ typedef struct {
     // MPC_SIN_BLANCO = -2 frenando sin blanco, otro: fallo del QP); recuperando = Mpc.recuperando
     int estado_qp, qp_iter, n_horizonte, recuperando;
     double ms_mpc, ms_qp;  // Mpc.ms y Mpc.ms_qp
+    // latencia del plan (nivel >= 3): del t_estado con que se calculo hasta que llega a la ESP32,
+    // en ms. Su p99 es la L que va en mpc.latencia (docs/LATENCIA_VARIABLE.md 9.3)
+    double ms_plan;
     // horizonte = s* + mpc_horizonte_rumbo (px)
     double horizonte[DC_HORIZONTE][2], s_obj[2], centro[2];  // centro = (cu, cv)
     // comunicacion (nivel 4; en sombra solo bytes_plan)

@@ -4,8 +4,8 @@
 #ifndef PARAMETROS_H
 #define PARAMETROS_H
 
-// Limites de recorrido (rad). Fuera de limite + MARGEN_LIMITE la ESP32 apaga los drivers; el MPC
-// usa limite - MARGEN_LIMITE.
+// Limites de recorrido (rad). La ESP32 frena para no pasar de limite - MARGEN_LIMITE (se queda
+// ahi y vuelve cuando el plan lo pide); el MPC usa el mismo recorrido, limite - MARGEN_LIMITE.
 #define Q_MIN_PAN (-1.7257)
 #define Q_MAX_PAN (1.8791)
 #define Q_MIN_TILT (-0.3612)

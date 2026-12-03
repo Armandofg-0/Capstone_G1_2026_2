@@ -59,7 +59,7 @@ button, select, summary { font: inherit; color: inherit; }
 #candado { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
 #candado[hidden], #nivel[hidden] { display: none; }
 #candado svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
-#edad-actual { font-size: 18px; font-weight: 650; }
+#l-p99 { font-size: 18px; font-weight: 650; }
 #parada { margin-left: auto; padding: 5px 12px; border: 2px solid #fff; border-radius: 5px; background: #c62828;
   color: #fff; font-weight: 700; letter-spacing: .03em; cursor: pointer; }
 #parada:active { background: #8e1c1c; }
@@ -101,24 +101,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; pa
 
 #paneles { display: grid; gap: 10px; min-width: 0; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--acento-2); border-radius: 6px; padding: 10px 12px; min-width: 0; }
-.panel.inactivo { border-left-color: var(--axis); }
 .panel h2 { margin: 0 0 6px; font-size: 13px; font-weight: 650; color: var(--s3); text-transform: uppercase; letter-spacing: .05em; display: flex; justify-content: space-between; align-items: baseline; }
 .panel h2 small { font-weight: 400; color: var(--muted); }
-.panel.inactivo { background: var(--surface-2); }
-.panel.inactivo h2 { color: var(--muted); }
-.panel .apagado { display: none; color: var(--muted); font-style: italic; }
-.panel.inactivo .apagado { display: block; }
-.panel.inactivo .cuerpo { display: none; }
-dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0 0 6px; }
-dl.kv dt { color: var(--muted); }
-dl.kv dd { margin: 0; text-align: right; font-weight: 550; overflow-wrap: anywhere; }
-canvas.spark { display: block; width: 100%; height: 48px; }
-.rotulo { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
-.rotulo i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 4px; border-radius: 1px; }
-.barras { display: grid; gap: 3px; margin-bottom: 6px; }
-.barra-cpu { display: grid; grid-template-columns: 34px 1fr 40px; gap: 8px; align-items: center; font-size: 12px; }
-.barra-cpu div { height: 6px; background: var(--grid); border-radius: 3px; overflow: hidden; }
-.barra-cpu div i { display: block; height: 100%; background: var(--s1); border-radius: 3px; }
 
 .chequeo { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 3px; }
 .chequeo li { display: flex; gap: 8px; align-items: baseline; }
@@ -129,7 +113,7 @@ canvas.spark { display: block; width: 100%; height: 48px; }
 .chequeo small { color: var(--muted); margin-left: auto; text-align: right; }
 #form-ajustes { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: center; margin: 6px 0 8px; font-size: 12.5px; }
 #form-ajustes label { color: var(--muted); }
-#form-ajustes input { width: 100%; min-width: 0; padding: 3px 6px; border: 1px solid var(--axis); border-radius: 4px; background: var(--surface-2); color: var(--ink); font: inherit; }
+#form-ajustes select { width: 100%; min-width: 0; padding: 3px 6px; border: 1px solid var(--axis); border-radius: 4px; background: var(--surface-2); color: var(--ink); font: inherit; }
 .botones { display: flex; flex-wrap: wrap; gap: 6px; }
 .botones button { padding: 5px 10px; border-radius: 4px; border: 1px solid var(--acento-2); background: var(--acento); color: var(--acento-ink); cursor: pointer; }
 .botones button.secundario { background: transparent; color: var(--ink); border-color: var(--axis); }
@@ -165,11 +149,9 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
       <span id="candado-n">4</span>
     </span>
   </label>
-  <div class="campo"><span>fuente</span><b id="b-fuente">-</b></div>
   <div class="campo"><span>perfil</span><b id="b-perfil">-</b></div>
-  <div class="campo"><span>edad</span><b id="edad-actual">-</b><span>ms</span><span>p99</span><b id="edad-p99">-</b></div>
+  <div class="campo" title="Latencia del plan (nivel 3+): desde el t_estado con que se calcula hasta que llega a la ESP32, p99 del ultimo minuto. La sugerida es la que va en mpc.latencia (parametros.ini)."><span>L p99</span><b id="l-p99">-</b><span>ms</span><span>sugerida</span><b id="l-sug">-</b><span>ms</span></div>
   <div class="campo"><span>fps</span><b id="b-fps">-</b></div>
-  <div class="campo"><span>descartes</span><b id="b-desc">0</b></div>
   <details class="capas" id="capas"><summary>Capas</summary><div class="menu" id="menu-capas"></div></details>
   <button id="parada" title="La Pi deja de enviar planes: la ESP32 frena sola al agotarse el plan vigente">PARADA</button>
   <span id="conexion" role="status">conectando...</span>
@@ -198,12 +180,6 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
         <dd>Predicción sin medición: al perder el blanco se copia el estado del EKF y se predice solo, sin corregir, durante <code>prediccion_vista.duracion</code> segundos (la edad va al lado). Es lo que el filtro esperaba con lo que sabía; no mueve la torreta ni guía la búsqueda. Nivel 2+.</dd>
         <dt><i style="background:var(--ov-hor)"></i>Línea con puntos</dt>
         <dd>Horizonte del MPC: la trayectoria que el controlador predice para el blanco en la imagen durante los próximos pasos. Apunta hacia donde se moverá; es aproximada (rumbo ≈ píxel). Nivel 3+.</dd>
-      </dl>
-      <h3>Paneles</h3>
-      <dl>
-        <dt>Latencia</dt><dd>Edad del cuadro (tiempo desde la captura hasta que se dibuja en pantalla) y cuadros por segundo recibidos.</dd>
-        <dt>Percepción</dt><dd>Estado del detector.</dd>
-        <dt>Equipo</dt><dd>CPU por núcleo, memoria, temperatura y throttling de la Pi.</dd>
       </dl>
       <p style="margin:6px 0 0;font-size:12px;color:var(--muted)">Los elementos se pueden ocultar desde el menú «Capas». Lo que aparece depende del nivel elegido.</p>
     </details>
@@ -244,23 +220,21 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
 <script>
 "use strict";
 (function () {
-  var VENTANA_MS = 10000;   // ventana de los sparklines y de las estadisticas
+  var VENTANA_L_MS = 60000; // ventana del p99 de la latencia del plan
   var META_MAX = 64 * 1024, JPEG_MAX = 16 * 1024 * 1024;  // topes de la cabecera de /video
   var REINTENTO_MS = 1000;  // reconexion del stream y del SSE
-  var N_MIN_NIVEL = { latencia: 0, percepcion: 1, equipo: 0 };
 
   var $ = function (id) { return document.getElementById(id); };
   var lienzo = $("lienzo"), ctx = lienzo.getContext("2d");
 
   // Lo que ven las pruebas (tests/pagina/test_pagina.py y sesion_latencia.py, fuera de ctest).
-  var est = { capas_dibujadas: [], cuadros: 0, descartes_cliente: 0, edad_p50: NaN, edad_p99: NaN, anomalias: 0, nivel: 0 };
+  var est = { capas_dibujadas: [], cuadros: 0, descartes_cliente: 0, l_p99: NaN, nivel: 0 };
   window.estadoDashboard = est;
 
   var congelado = false;  // gancho de prueba: deja de pintar el stream
   var ultimo = null;        // meta del ultimo cuadro dibujado
   var evento = null;        // ultimo evento SSE {cuadro, salud, servidor}
   var nivelConfirmado = 0, bloqueado = false;
-  var hist = {};            // series de 10 s: nombre -> [[t, v], ...]
 
   function leerCss(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
   function fin(v) { return typeof v === "number" && isFinite(v); }
@@ -269,34 +243,6 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     if (!a.length) return NaN;
     var s = a.slice().sort(function (x, y) { return x - y; });
     return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))];
-  }
-  function empujar(nombre, t, v) {
-    var h = hist[nombre] || (hist[nombre] = []);
-    h.push([t, v]);
-    var corte = t - VENTANA_MS;
-    var i = 0;
-    while (i < h.length && h[i][0] < corte) i++;
-    if (i) h.splice(0, i);
-  }
-
-  /* ---------- Reloj: desfase respecto del proceso (Cristian, menor ida y vuelta) ---------- */
-  // "La pagina", subseccion "Cuanto atrasa el video". 5 muestras de GET /hora; gana la de menor
-  // ida y vuelta, y se repite cada 10 s (ver Arranque).
-  var muestrasHora = [], desfase = 0, hayDesfase = false;
-  function medirHora() {
-    var t0 = performance.now();
-    return fetch("/hora", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
-      var t1 = performance.now();
-      muestrasHora.push({ rtt: t1 - t0, desfase: j.t_ms - (t0 + t1) / 2 });
-      if (muestrasHora.length > 5) muestrasHora.shift();
-      var mejor = muestrasHora.reduce(function (a, b) { return b.rtt < a.rtt ? b : a; });
-      desfase = mejor.desfase; hayDesfase = true;
-    }).catch(function () {});
-  }
-  function calibrar() {
-    var p = Promise.resolve();
-    for (var i = 0; i < 5; i++) p = p.then(medirHora);
-    return p;
   }
 
   /* ---------- Stream de video ---------- */
@@ -576,18 +522,14 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     return performance.now();
   }
 
-  var edades = [];  // [t, edad] dentro de la ventana
+  var latencias = [];  // [t, ms_plan]: latencia de cada plan (nivel 3+), del meta del cuadro
   function bucleAnimacion() {
     if (pendiente && congelado) {
       pendiente.bmp.close(); pendiente = null;
     } else if (pendiente && !document.hidden) {
       var p = pendiente; pendiente = null;
       var t = dibujar(p);
-      if (hayDesfase && fin(p.meta.t_captura_ms)) {
-        var edad = t + desfase - p.meta.t_captura_ms;
-        if (edad < 0) est.anomalias++;
-        else { edades.push([t, edad]); empujar("edad", t, edad); actual = edad; }
-      }
+      if (fin(p.meta.ms_plan)) latencias.push([t, p.meta.ms_plan]);
       est.nivel = p.meta.nivel | 0;
       nivelConfirmado = est.nivel; bloqueado = !!p.meta.bloqueado;
     } else if (pendiente) {
@@ -595,169 +537,30 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     }
     requestAnimationFrame(bucleAnimacion);
   }
-  var actual = NaN;
 
   /* ---------- Estadisticas (cada 250 ms) ---------- */
-  // "Cuanto atrasa el video": edad actual y p99 de los ultimos 10 s, fps y descartes.
+  // Latencia del plan: p99 del ultimo minuto y la L sugerida (p99 redondeado hacia arriba al ms,
+  // docs/LATENCIA_VARIABLE.md 9.3); fps recibidos.
   function estadisticas() {
     if (document.hidden) return;
-    var t = performance.now(), corte = t - VENTANA_MS;
-    while (edades.length && edades[0][0] < corte) edades.shift();
-    var v = edades.map(function (x) { return x[1]; });
-    est.edad_p50 = percentil(v, 50); est.edad_p99 = percentil(v, 99);
+    var t = performance.now(), corte = t - VENTANA_L_MS;
+    while (latencias.length && latencias[0][0] < corte) latencias.shift();
+    est.l_p99 = percentil(latencias.map(function (x) { return x[1]; }), 99);
     while (llegadas.length && llegadas[0] < t - 1000) llegadas.shift();
-    $("edad-actual").textContent = fmt(actual, 0);
-    $("edad-p99").textContent = fmt(est.edad_p99, 0);
+    $("l-p99").textContent = fmt(est.l_p99, 1);
+    $("l-sug").textContent = fin(est.l_p99) ? String(Math.ceil(est.l_p99)) : "-";
     $("b-fps").textContent = String(llegadas.length);
-    var sv = evento && evento.servidor;
-    var servDesc = sv ? sv.cuadros_descartados + sv.descartes_publicador : 0;
-    $("b-desc").textContent = servDesc + est.descartes_cliente;
-    empujar("fps", t, llegadas.length);
-    pintarPaneles();
   }
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) return;
-    edades = []; hist.edad = []; actual = NaN; llegadas = [];
-    est.edad_p50 = est.edad_p99 = NaN;
+    latencias = []; llegadas = [];
+    est.l_p99 = NaN;
   });
-
-  /* ---------- Paneles ---------- */
-  // "La pagina", subseccion "Los paneles".
-  // Cada panel: titulo, nivel minimo, filas (clave, funcion que da el texto) y sparkline opcional.
-  var tx = function (m, k) { return m && m[k] !== undefined && m[k] !== null ? String(m[k]) : "-"; };
-  var PANELES = [
-    { id: "latencia", titulo: "Latencia", filas: [
-        ["edad p50 / p99", function () { return fmt(est.edad_p50, 0) + " / " + fmt(est.edad_p99, 0) + " ms"; }],
-        ["fps recibidos", function () { return String(llegadas.length); }]],
-      series: [{ h: "edad", c: "--s1" }], rot: [["--s1", "edad del cuadro (ms)"]] },
-    { id: "percepcion", titulo: "Percepcion", filas: [
-        ["estado", function (m) { return tx(m, "estado_perfil"); }]] },
-    { id: "equipo", titulo: "Equipo", equipo: true }
-  ];
-
-  function armarPaneles() {
-    var cont = $("paneles");
-    PANELES.forEach(function (p) {
-      var sec = document.createElement("section");
-      sec.className = "panel"; sec.id = "p-" + p.id;
-      var h = document.createElement("h2"); h.textContent = p.titulo; sec.appendChild(h);
-      var off = document.createElement("div"); off.className = "apagado"; sec.appendChild(off);
-      var cuerpo = document.createElement("div"); cuerpo.className = "cuerpo"; sec.appendChild(cuerpo);
-      if (p.equipo) {
-        cuerpo.innerHTML = '<div class="barras" id="eq-cpu"></div><dl class="kv"></dl>';
-      } else {
-        var dl = document.createElement("dl"); dl.className = "kv";
-        p.filas.forEach(function (f) {
-          var dt = document.createElement("dt"); dt.textContent = f[0];
-          var dd = document.createElement("dd"); dd.textContent = "-";
-          f.push(dd); dl.appendChild(dt); dl.appendChild(dd);
-        });
-        cuerpo.appendChild(dl);
-        if (p.series) {
-          var cv = document.createElement("canvas"); cv.className = "spark"; p.canvas = cv; cuerpo.appendChild(cv);
-          var rot = document.createElement("div"); rot.className = "rotulo";
-          p.rot.forEach(function (r) {
-            var s = document.createElement("span");
-            s.innerHTML = '<i style="background:var(' + r[0] + ')"></i>'; s.appendChild(document.createTextNode(r[1]));
-            rot.appendChild(s);
-          });
-          cuerpo.appendChild(rot);
-        }
-      }
-      p.sec = sec; p.off = off; p.cuerpo = cuerpo;
-      cont.appendChild(sec);
-    });
-  }
-
-  function dibujarSpark(cv, series) {
-    var dpr = window.devicePixelRatio || 1;
-    var w = cv.clientWidth, h = cv.clientHeight;
-    if (!w || !h) return;
-    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    }
-    var g = cv.getContext("2d");
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, w, h);
-    var t1 = performance.now(), t0 = t1 - VENTANA_MS;
-    var lo = Infinity, hi = -Infinity;
-    series.forEach(function (s) {
-      (hist[s.h] || []).forEach(function (q) { if (fin(q[1])) { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); } });
-    });
-    g.strokeStyle = leerCss("--grid"); g.lineWidth = 1;
-    g.beginPath(); g.moveTo(0, h - 0.5); g.lineTo(w, h - 0.5); g.stroke();
-    if (!(lo <= hi)) return;
-    if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
-    var pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
-    var X = function (t) { return (t - t0) / VENTANA_MS * w; };
-    var Y = function (v) { return h - 3 - (v - lo) / (hi - lo) * (h - 8); };
-    series.forEach(function (s) {
-      var d = hist[s.h] || [];
-      g.strokeStyle = leerCss(s.c); g.fillStyle = g.strokeStyle; g.lineWidth = s.ref ? 1 : 1.6;
-      g.setLineDash(s.ref ? [4, 3] : []);
-      g.lineJoin = "round"; g.lineCap = "round";
-      if (s.puntos) {
-        d.forEach(function (q) { if (fin(q[1])) { g.beginPath(); g.arc(X(q[0]), Y(q[1]), 1.8, 0, 6.283); g.fill(); } });
-        return;
-      }
-      g.beginPath();
-      var pen = false;
-      d.forEach(function (q) {
-        if (!fin(q[1])) { pen = false; return; }
-        if (pen) g.lineTo(X(q[0]), Y(q[1])); else g.moveTo(X(q[0]), Y(q[1]));
-        pen = true;
-      });
-      g.stroke();
-      if (!s.ref && d.length && fin(d[d.length - 1][1])) {
-        g.beginPath(); g.arc(X(d[d.length - 1][0]), Y(d[d.length - 1][1]), 2.5, 0, 6.283); g.fill();
-      }
-    });
-    g.setLineDash([]);
-  }
-
-  function pintarEquipo(p, e) {
-    var s = e.salud, cpu = $("eq-cpu");
-    if (!s) return;
-    var html = "", n = Math.max(1, s.n_nucleos | 0);
-    for (var i = 0; i < n && s.cpu; i++) {
-      var v = s.cpu[i];
-      html += '<div class="barra-cpu"><span>' + (n === 1 ? "CPU" : "n" + i) + '</span><div><i style="width:' +
-        (fin(v) ? Math.min(100, v) : 0) + '%"></i></div><span>' + fmt(v, 0) + ' %</span></div>';
-    }
-    cpu.innerHTML = html;
-    var dl = p.cuerpo.querySelector("dl");
-    dl.innerHTML = "";
-    var filas = [
-      ["memoria", fin(s.mem_usada_mb) ? fmt(s.mem_usada_mb, 0) + " / " + fmt(s.mem_total_mb, 0) + " MB" : "-"],
-      ["temperatura", fin(s.temp_c) ? fmt(s.temp_c, 1) + "  gradosC" : "n/d"],
-      ["throttling", s.throttled === null || s.throttled === undefined ? "n/d" : (s.throttled ? "si (0x" + s.throttled.toString(16) + ")" : "no")]
-    ];
-    filas.forEach(function (f) {
-      var dt = document.createElement("dt"), dd = document.createElement("dd");
-      dt.textContent = f[0]; dd.textContent = f[1]; dl.appendChild(dt); dl.appendChild(dd);
-    });
-  }
-
-  function pintarPaneles() {
-    var e = evento || {}, m = e.cuadro || null;
-    var nivel = m ? m.nivel | 0 : nivelConfirmado;
-    PANELES.forEach(function (p) {
-      var minimo = N_MIN_NIVEL[p.id];
-      var activo = nivel >= minimo && (m || minimo === 0);
-      p.sec.classList.toggle("inactivo", !activo);
-      p.off.textContent = "inactivo en nivel " + nivel;
-      if (!activo) return;
-      if (p.equipo) { pintarEquipo(p, e); return; }
-      p.filas.forEach(function (f) { f[2].textContent = f[1](m || {}, e); });
-      if (p.canvas) dibujarSpark(p.canvas, p.series);
-    });
-  }
 
   function alRecibirEvento() {
     var m = evento.cuadro;
     if (!m) return;
     // La barra
-    $("b-fuente").textContent = m.fuente || "-";
     $("b-perfil").textContent = m.perfil || "-";
     var sel = $("nivel");
     if (document.activeElement !== sel && !enviando) sel.value = String(Math.min(3, m.nivel | 0));
@@ -794,7 +597,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   /* ---------- Sistema: chequeo, configuracion y reinicio ---------- */
   // "Los pedidos de la pagina", parrafo "Ajustes y reinicios": GET /sistema, POST /ajustes y
   // POST /reiniciar. Avisos de temperatura sobre 70 y 80 grados C.
-  var TEL = { SIN_PLAN: 0x01, FRENANDO: 0x02, DRIVERS_OFF: 0x04 };  // = EJ_* (plan.h) y ESTADO_* (protocolo.h)
+  var TEL = { SIN_PLAN: 0x01, FRENANDO: 0x02, SIN_ENC_PAN: 0x08, SIN_ENC_TILT: 0x10 };  // = EJ_* (plan.h) y ESTADO_* (protocolo.h)
   var sistema = null;  // GET /sistema; null hasta cargarlo y tras pedir un reinicio
   function item(estado, txt, det) {
     var li = document.createElement("li"); li.className = estado;
@@ -804,7 +607,8 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   }
   function itemsEsp32(b) {
     return [
-      b & TEL.DRIVERS_OFF ? item("mal", "Drivers", "apagados: un eje salió de su recorrido") : item("ok", "Drivers", "encendidos"),
+      b & TEL.SIN_ENC_PAN ? item("mal", "Encoder pan", "no responde: eje apagado, reintentando") : item("ok", "Encoder pan", "responde"),
+      b & TEL.SIN_ENC_TILT ? item("mal", "Encoder tilt", "no responde: eje apagado, reintentando") : item("ok", "Encoder tilt", "responde"),
       b & TEL.SIN_PLAN ? item("ok", "Plan", "todavía no empezó ninguno") :
         b & TEL.FRENANDO ? item("aviso", "Plan", "agotado: frenando") : item("ok", "Plan", "ejecutando")
     ];
@@ -843,11 +647,18 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   }
   function armarAjustes() {
     var f = $("form-ajustes"); f.innerHTML = "";
-    var nota = { "general.perfil": "laser, objeto o general", "vivo.nivel": "0 a 3", "barrida.habilitada": "true o false" };
+    // avion y general: por implementar (el programa los rechaza y vuelve a laser).
+    var opciones = { "vivo.perfil": ["laser", "avion", "general"], "vivo.nivel": ["0", "1", "2", "3"] };
+    var nombre = { "vivo.perfil": "perfil", "vivo.nivel": "nivel de arranque" };
     Object.keys(sistema.ajustes).forEach(function (k) {
-      var l = document.createElement("label"); l.textContent = k; l.htmlFor = "aj-" + k;
-      var i = document.createElement("input"); i.id = "aj-" + k; i.dataset.clave = k;
-      i.value = sistema.ajustes[k]; i.placeholder = nota[k] || "por defecto";
+      var l = document.createElement("label"); l.textContent = nombre[k] || k; l.htmlFor = "aj-" + k;
+      var i = document.createElement("select"); i.id = "aj-" + k; i.dataset.clave = k;
+      (opciones[k] || [sistema.ajustes[k]]).forEach(function (o) {
+        var op = document.createElement("option"); op.value = o;
+        op.textContent = o + (o === "avion" || o === "general" ? " (por implementar)" : "");
+        i.appendChild(op);
+      });
+      i.value = sistema.ajustes[k];
       f.appendChild(l); f.appendChild(i);
     });
   }
@@ -869,7 +680,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   // Se guardan todos los campos no vacios: ajustes.ini se reescribe entero.
   $("b-guardar").onclick = function () {
     var lineas = [];
-    document.querySelectorAll("#form-ajustes input").forEach(function (i) {
+    document.querySelectorAll("#form-ajustes select").forEach(function (i) {
       var v = i.value.trim(); if (v) lineas.push(i.dataset.clave + "=" + v);
     });
     if (confirm("Se guardan los ajustes y se reinicia el programa. ¿Seguir?"))
@@ -894,7 +705,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   // (EnlaceEsp32::motivoNoListo, src/vivo/correr_vivo.cpp).
   function motivoNivel4(m) {
     if (!m || !m.esp_ok) return "sin telemetría reciente de la ESP32";
-    if (m.banderas_esp32 & TEL.DRIVERS_OFF) return "drivers apagados (un eje salió de su recorrido)";
+    if (m.banderas_esp32 & (TEL.SIN_ENC_PAN | TEL.SIN_ENC_TILT)) return "un encoder no responde";
     return null;
   }
   function pintarEsp32() {
@@ -909,7 +720,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     if (!m) txt = "sin datos";
     else if (n4) txt = "nivel 4: la ESP32 sigue el plan de la Pi";
     else if (!m.esp_ok) txt = "la ESP32 no responde";
-    else txt = "operando; drivers " + (b & TEL.DRIVERS_OFF ? "APAGADOS" : "encendidos") +
+    else txt = "operando" + (b & (TEL.SIN_ENC_PAN | TEL.SIN_ENC_TILT) ? "; un encoder no responde" : "") +
                (b & TEL.SIN_PLAN ? ", sin plan" : b & TEL.FRENANDO ? ", plan agotado (frenando)" : "");
     $("esp-estado").textContent = txt;
     var motivo = motivoNivel4(m);
@@ -938,9 +749,6 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
 
   /* ---------- Arranque ---------- */
   armarMenuCapas();
-  armarPaneles();
-  pintarPaneles();
-  calibrar().then(function () { setInterval(medirHora, 10000); });
   conectarVideo();
   conectarEventos();
   setInterval(estadisticas, 250);

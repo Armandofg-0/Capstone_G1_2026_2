@@ -12,6 +12,13 @@ static const int PIN_M1[2] = {18, 27};
 static const int PIN_STEP[2] = {17, 26};
 static const int PIN_DIR[2] = {16, 25};
 
+// UART2 hacia la Raspberry (RX = GPIO4 <- TXD Pi GPIO14, TX = GPIO15 -> RXD Pi GPIO15). La UART0
+// (GPIO1/3) queda para el USB: grabar y consola. GPIO15 es pin de arranque: con la Pi como
+// entrada no interfiere, y lo que la ESP32 emita al arrancar lo descarta el lector de tramas.
+#define PIN_UART_RX 4
+#define PIN_UART_TX 15
+#define BAUDIOS_CONSOLA 115200   // consola por USB (Serial)
+
 // Ejes: sentido, cero del encoder (cuentas del motor), micropasos y relacion de transmision
 static const int SIGNO_DIR[2] = {-1, -1};
 static const int SIGNO_ENC[2] = {-1, -1};
@@ -31,4 +38,6 @@ static const double RELACION[2] = {3.2, 4.0}; // Relación dadas las poleas impr
 #define KP 0.1
 #define KI 2
 
-#define PERIODO_ESTADO_MS 10     // reporte de estado a la Raspberry (más seguido que los cuadros)
+#define N_FALLA_ENC 10 // lecturas fallidas seguidas (1 ms c/u) para dar un AS5600 por perdido
+
+#define PERIODO_ESTADO_MS 10    // reporte de estado a la Raspberry (más seguido que los cuadros)

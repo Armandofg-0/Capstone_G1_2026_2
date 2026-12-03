@@ -7,12 +7,10 @@
 #endif
 #include "dashboard.h"
 
-// Lo que la pagina puede guardar en config/ajustes.ini (POST /ajustes). pi/main.cpp las lee de
-// parametros.ini y GET /sistema muestra sus valores vigentes.
-const char *const PARAMS_CLAVES_AJUSTE[] = {"vivo.nivel",   "vivo.camara", "vivo.sigma_px", "camara.fu",
-                                            "camara.fv",    "camara.cu",   "camara.cv",     "mpc.latencia",
-                                            "mpc.W_u",      "mpc.r_fov",   "ekf.tau_m",     "ekf.sigma_m",
-                                            NULL};
+// Lo que la pagina puede guardar en config/ajustes.ini (POST /ajustes): el nivel de arranque y el
+// perfil. pi/main.cpp las lee de parametros.ini y GET /sistema muestra sus valores vigentes. Lo
+// demas (camara, EKF, MPC) se cambia en parametros.ini.
+const char *const PARAMS_CLAVES_AJUSTE[] = {"vivo.nivel", "vivo.perfil", NULL};
 
 // ================================================================================================
 // Sockets (antes red.c)
@@ -1462,7 +1460,7 @@ static void k_arr(Esc *e, const char *k, const double *v, int n) {
 void datos_cuadro_vaciar(DatosCuadro *d) {
     memset(d, 0, sizeof *d);
     double *reales[] = {&d->t_captura_ms, &d->sigma, &d->confianza, &d->nis, &d->nis_ref, &d->chi2_puerta, &d->phi_k,
-                        &d->ms_mpc, &d->ms_qp, &d->ms_percepcion, &d->ms_ctl, &d->us_publicar, &d->edad_vista};
+                        &d->ms_mpc, &d->ms_qp, &d->ms_plan, &d->ms_percepcion, &d->ms_ctl, &d->us_publicar, &d->edad_vista};
     for (size_t i = 0; i < sizeof reales / sizeof reales[0]; i++) *reales[i] = NAN;
     for (int i = 0; i < 2; i++) d->z[i] = d->s_hat[i] = d->s_obj[i] = d->centro[i] = NAN;
     for (int i = 0; i < 2; i++) d->esp_q[i] = d->s_vista[i] = NAN;
@@ -1532,6 +1530,7 @@ int datos_cuadro_json(const DatosCuadro *d, char *dst, size_t cap) {
 
     k_real(&e, "ms_percepcion", d->ms_percepcion);
     k_real(&e, "ms_ctl", d->ms_ctl);
+    k_real(&e, "ms_plan", d->ms_plan);
     k_real(&e, "us_publicar", d->us_publicar);
     esc_txt(&e, "}");
     if (!e.ok && cap > 0) dst[0] = '\0';

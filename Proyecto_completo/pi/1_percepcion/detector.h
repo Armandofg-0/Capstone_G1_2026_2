@@ -1,210 +1,182 @@
-// Basado en CVproj de James Mare (https://github.com/JMare/CVproj), traducido y adaptado.
-// detector.h - clase DetectorLaser y sus parámetros. Se lee junto a detector_laser.tex; las
-// funciones van en las mismas partes y en el mismo orden que detector.cpp:
-//   Partes 1 a 6: el detector (DetectorLaser)
-//   Parte 7:      los parámetros ajustables (Parametros, gParametros)
+// Detector del puntero láser. Basado en CVproj de James Mare (https://github.com/JMare/CVproj),
+// traducido y adaptado a la Pi Camera a 640x480.
+//
+// Cada cuadro (procesar):
+//   1. Contraste local: cuánto más brilla cada píxel que su entorno. Las lámparas y paredes son
+//      grandes y quedan en ~0; el láser es un punto chico y queda completo.
+//   2. Manchas: umbral sobre el contraste, se unen los pedazos y se mide cada mancha.
+//   3. Puntaje: halo rojo, tamaño y redondez. Dos manchas cercanas forman pareja (punto y reflejo).
+//   4. Ganador: el mejor solitario o la mejor pareja, si pasan su puntaje mínimo. Con la puerta
+//      del EKF (fijarPuerta) se prefieren los candidatos que caen donde el filtro espera el láser,
+//      con un mínimo más bajo.
+//   5. Autoajuste: mueve el umbral entre el fondo y el láser y, si la escena se sale de rango,
+//      pide otra exposición a la cámara (exposicionPedida). Con autoajuste = 0 el umbral queda en
+//      umbralInicial y la cámara en la exposición inicial (los valores medidos a mano).
+//
+// Los parámetros (gParametros) se leen de un archivo de texto: nombre en una línea, valor entero
+// en la siguiente.
 
 #ifndef DETECTOR_H
 #define DETECTOR_H
 
-#include <opencv2/core/core.hpp>
-#include <opencv2/videoio.hpp>   // cv::VideoCapture (OpenCV 4)
-#include <vector>
+#include <opencv2/core.hpp>
 #include <string>
-#include <map>
+#include <vector>
 
-//===================================================================================
-// Candidato: la "ficha" de una mancha brillante que podría ser el láser
-//----------------------------------------------------------------------------------
+// Una mancha que podría ser el láser
 struct Candidato
 {
-    bool esLaser;           // true si ganó la elección (parte 4)
-    float x;                // centroide (px)
-    float y;
-    float area;             // píxeles brillantes reales (sin morfología)
-    float areaCirculoMin;   // área del círculo mínimo que la encierra (para la redondez)
-    int conteoColor;        // píxeles del halo del color ganador (parte 3)
-    float nivelColor;       // conteoColor / minPixeles de ese color: >= 1 significa "tiene halo"
-    int idColor;            // índice del color ganador en gParametros.coloresLaser, o -1
-    float puntaje;          // float: los puntajes no se truncan
-    int idPareja;           // índice del candidato con que forma pareja, o -1
-
-    // Constructor: valores iniciales de un candidato recién creado
-    Candidato(){
-        esLaser = false;
-        conteoColor = 0;
-        nivelColor = 0.0f;
-        idColor = -1;
-        puntaje = 0.0f;
-        idPareja = -1;
-    }
+    bool esLaser = false;       // ganó en este cuadro
+    float x = 0, y = 0;         // centroide (px)
+    float area = 0;             // píxeles sobre el umbral
+    float areaCirculoMin = 0;   // área del círculo mínimo que la encierra (redondez)
+    float nivelRojo = 0;        // píxeles de halo rojo / rojoMinPixeles: >= 1 es "tiene halo"
+    float puntaje = 0;
+    int idPareja = -1;          // índice del candidato con que forma pareja, o -1
+    bool enPuerta = false;      // cae dentro de la puerta del EKF (si hay una activa)
 };
 
-//===================================================================================
-// DetectorLaser: recibe frames, los procesa y elige el láser
-//----------------------------------------------------------------------------------
+// Exposición de la cámara (rpicam-vid --shutter y --gain)
+struct Exposicion
+{
+    int shutter = 0;            // µs
+    double ganancia = 1.0;      // ganancia analógica
+    const char *motivo = "";    // por qué la pide el autoajuste (para el registro)
+};
+
 class DetectorLaser
 {
-//===================================================================================
-// PARTE 1: Set-up (paso 0)
-//----------------------------------------------------------------------------------
 public:
-    // El constructor que se ejecuta automáticamente cuando se crea un objeto de esta clase
-    DetectorLaser();
-    // Abre la fuente: 0 = cámara (id_cam), 1 = archivo de video (NOMBRE_ARCHIVO)
-    void abrirFuente(int id_cam);
-    // Procesa un frame completo (pasos 0 a 7) y devuelve el candidato ganador
-    Candidato procesarFrame();
-    // Procesa una imagen BGR que ya capturó otro programa (pasos 1 a 6, sin dibujar). La usa el
-    // perfil cvproj de la torreta, que recibe los cuadros de su propia cámara. La imagen no se
-    // modifica.
-    Candidato procesarImagen(const cv::Mat &bgr);
-    // Candidatos del último cuadro procesado (para mostrarlos en el dashboard)
-    const std::vector<Candidato> &ultimosCandidatos() const { return candidatos_; }
+    // Datos de la cámara que maneja quien llama. Sin esto el autoajuste solo mueve el umbral.
+    // inicial es la exposición base: con la que se parte y a la que se vuelve sin autoajuste.
+    void iniciarCamara(double fps, Exposicion inicial);
+    // Puerta del EKF para el próximo cuadro: píxel predicho s, covarianza S (2x2 por filas, con
+    // el ruido de la detección) y límite chi^2 de la distancia de Mahalanobis. Vale para un solo
+    // cuadro: sin llamarla, el cuadro se procesa sin puerta.
+    void fijarPuerta(const double s[2], const double S[4], double chi2);
+    // Busca el láser en un cuadro BGR de 640 px de ancho (no se modifica)
+    Candidato procesar(const cv::Mat &bgr);
+    // true si el autoajuste quiere otra exposición: quien llama reinicia la cámara con e
+    bool exposicionPedida(Exposicion &e);
 
-private:
-    // Lee el siguiente frame de la cámara, del video o de la imagen fija
-    void leerFrame(cv::Mat *frame);
-
-//===================================================================================
-// Parte 2: ¿Qué zonas brillan? (pasos 1 a 3)
-//----------------------------------------------------------------------------------
-private:
-    // Paso 1: escala de grises + binarización por umbralGrisMin
-    void umbralizar(cv::Mat *frame);
-    // Paso 2: erosión (quita ruido) y dilatación (une pedazos de un mismo punto)
-    void aplicarMorfologia(cv::Mat *frame);
-    // Paso 3: una ficha por mancha (centroide, área, círculo mínimo), medida sobre frame_bin
-    std::vector<Candidato>* buscarCandidatos(cv::Mat *frame, cv::Mat *frame_bin, std::vector<Candidato>* candidatos);
-
-//===================================================================================
-// PARTE 3: ¿Es un láser? (pasos 4 y 5)
-//----------------------------------------------------------------------------------
-private:
-    // Llama a contarColor y calcularPuntajes con los parámetros de gParametros
-    void evaluarCandidatos(std::vector<Candidato>* candidatos);
-    // Paso 4: halo de cada color de gParametros.coloresLaser; se queda con el de mayor nivel
-    void contarColor(int TAMANO_CUADRADO, int S_MIN, int S_MAX, std::vector<Candidato>* candidatos);
-    // Paso 5: puntaje por color, tamaño y redondez; también arma las parejas
-    void calcularPuntajes(std::vector<Candidato>* candidatos);
-
-//===================================================================================
-// PARTE 4: ELEGIR GANADOR (paso 6)
-//----------------------------------------------------------------------------------
-private:
-    // El mejor solitario contra el mejor miembro de la mejor pareja
-    Candidato elegirGanador(std::vector<Candidato>* candidatos);
-
-//===================================================================================
-// PARTE 5: DIBUJAR (paso 7)
-//----------------------------------------------------------------------------------
-public:
-    // Frame a color con los dibujos de dibujarResultado (para mostrarlo en pantalla)
-    cv::Mat obtenerCuadroAnotado();
-    // Máscara de brillo con morfología (para ver qué está segmentando el detector)
-    cv::Mat obtenerCuadroUmbral();
-    // Dibuja sobre img (del mismo tamaño que el cuadro procesado) los candidatos del último cuadro
-    // y, en la esquina superior derecha, una miniatura de la máscara de brillo
+    const std::vector<Candidato> &candidatos() const { return candidatos_; }
+    // Candidatos (punto rojo y puntaje), parejas (línea) y ganador (círculo verde) sobre img
     void dibujar(cv::Mat &img) const;
 
 private:
-    // Puntos, puntajes y colores de los candidatos, líneas entre parejas y círculo en el ganador
-    void dibujarResultado(cv::Mat *frame, const std::vector<Candidato>* candidatos, const Candidato &ganador) const;
+    // Pasos 1 y 2
+    void segmentar(const cv::Mat &bgr);
+    void buscarCandidatos();
+    bool pegadoALampara(const cv::Rect &caja, float x, float y) const;
+    // Pasos 3 y 4
+    void puntuar(const cv::Mat &bgr);
+    void armarParejas();
+    void marcarPuerta();
+    void elegirGanador();
+    int mejorCandidato(bool soloPuerta, float rebaja) const;
+    // Paso 5
+    void autoajustar();
+    void fijarValoresBase();
+    void ajustarUmbral(bool siguiendo);
+    void ajustarCamara(bool siguiendo);
+    void pedirExposicion(double exposicion, const char *motivo);
+    int shutterMaximo() const;
 
-//===================================================================================
-// PARTE 6: AUTOCALIBRACION (en construcción: la implementación está comentada en detector.cpp)
-//----------------------------------------------------------------------------------
-public:
-    // Fase 1 sube el umbral hasta que el fondo quede vacío; fase 2 lo baja hasta ver el láser.
-    // Usa leerFrame, umbralizar, aplicarMorfologia, buscarCandidatos, evaluarCandidatos y elegirGanador.
-    // Ojo: mientras no esté implementada, llamarla da error al enlazar (undefined reference).
-    void calibrar();
+    // Imágenes del último cuadro
+    cv::Mat brillo_;          // máximo de B, G, R
+    cv::Mat contraste_;       // top-hat del brillo: lo chico que brilla más que su entorno
+    cv::Mat apertura_;        // brillo - contraste: solo lo grande (paredes, lámparas)
+    cv::Mat cercaLampara_;    // 255 cerca de lo claro: no cuenta para medir el fondo del umbral
+    cv::Mat mascara_;         // contraste >= umbral (tamaño real de cada mancha)
+    cv::Mat unida_;           // mascara_ dilatada (une los pedazos de un mismo punto)
 
-//===================================================================================
-// VARIABLES Y OBJETOS
-//----------------------------------------------------------------------------------
-private:
-    cv::Mat frame_color;       // frame original en color (BGR); sobre él se dibuja
-    cv::Mat frame_procesado;   // máscara de brillo con morfología
-    cv::Mat frame_bin;         // máscara de brillo SIN morfología: mide el tamaño real del punto
+    std::vector<Candidato> candidatos_;
+    // Puerta del EKF (solo el cuadro siguiente a fijarPuerta)
+    bool hayPuerta_ = false;
+    double puertaS_[2] = {0, 0};
+    double puertaInv_[4] = {0, 0, 0, 0}; // S^-1
+    double puertaChi2_ = 0;
+    Candidato ganador_;
+    int manchas_ = 0;         // manchas del último cuadro, antes de filtrar
 
-    cv::VideoCapture camara;   // cámara o archivo de video abierto en abrirFuente
+    // Autoajuste: umbral del contraste y promedios móviles (-1 = sin medir todavía). El umbral
+    // parte en umbralInicial y, con autoajuste, converge en unos 20 cuadros.
+    float umbral_ = -1;
+    bool autoajusteActivo_ = false;  // autoajuste del cuadro anterior (para ver si cambió)
+    float fondo_ = -1;           // percentil 90 del brillo (para la cámara)
+    float fondoContraste_ = -1;  // percentil 99.9 del contraste lejos de lámparas (para el umbral)
+    float saturada_ = 0;         // fracción de píxeles saturados
+    float picoBrillo_ = -1;      // brillo del láser mientras se sigue
+    float picoContraste_ = -1;   // contraste del láser mientras se sigue
+    int cuadrosSinLaser_ = 1000000;
 
-    std::vector<Candidato> candidatos_; // candidatos del último cuadro (con puntaje)
-    Candidato ganador_;                 // ganador del último cuadro (esLaser = false si no hubo)
+    // Cámara
+    bool hayCamara_ = false;
+    double fps_ = 50;
+    Exposicion exposicion_;
+    Exposicion exposicionBase_;
+    bool cambioPendiente_ = false;
+    int cuadrosPidiendoCambio_ = 0;
+    int cuadrosDesdeCambio_ = 0;
 };
 
-//===================================================================================
-// PARTE 7: PARÁMETROS (sección 7 del .tex)
-// Todos los umbrales y pesos ajustables del detector. Se pueden cambiar sin recompilar con un
-// archivo de texto (leerArchivo) y guardar lo ajustado (escribirArchivo).
-//----------------------------------------------------------------------------------
-// Un color de puntero láser: uno o dos rangos de tono H (0..180 en OpenCV). El rojo necesita dos
-// porque su tono "da la vuelta" en 0/180. minPixeles es cuántos píxeles de halo hacen falta para
-// "tener color": mientras más alto, más exigente es ese color (así se prefiere el rojo).
-struct ColorLaser
+// Parámetros ajustables, a 640x480. Los valores por defecto son los probados en la Pi
+// (2026-12-02, sala con lámparas en el techo).
+struct Parametros
 {
-    const char *nombre;
-    int hMin1, hMax1;   // primer rango de tono
-    int hMin2, hMax2;   // segundo rango de tono; hMin2 = -1 si no hay
-    int minPixeles;     // píxeles de halo para "tener color"
-};
-//----------------------------------------------------------------------------------
-class Parametros
-{
-public:
-    // Constructor: carga los valores por defecto (ya escalados a 640x480)
-    Parametros();
-    void leerArchivo(std::string nombreArchivo);          // carga valores desde un .txt
-    void escribirArchivo(std::string nombreArchivo);      // guarda todos los valores actuales
-    void escribirCalibracion(std::string nombreArchivo);  // guarda solo lo que ajusta calibrar()
+    // Paso 1: contraste local
+    int contrasteVentana = 25;       // lado (px) del entorno: mayor que el láser, menor que una lámpara
+    int contrasteFondoMaxPct = 50;   // descarta manchas con algo grande más claro que este % de su pico cerca
 
-    // Paso 1-2: brillo y limpieza
-    int umbralGrisMin;
-    int valorBinario;
-    int erosionPix;
-    int dilatacionPix;
-    int erosionIteraciones;
-    int dilatacionIteraciones;
+    // Paso 2: manchas
+    int dilatacionPix = 2;           // la dilatación une pedazos de un mismo punto
+    int dilatacionIteraciones = 2;
+    int candMaxObjetos = 40;         // con más manchas el cuadro se descarta (ruido)
+    int candAreaMin = 4;             // láser de 2x2 px como mínimo
+    int candAreaMax = 100;
 
-    // Paso 3: candidatos
-    int candMaxObjetos;
-    int candAreaMin;
-    int candAreaMax;
+    // Paso 3: puntaje
+    int colorTamanoCuadrado = 6;     // medio lado del cuadrado donde se busca el halo
+    int colorSMin = 20;              // saturación mínima del halo (descarta grises)
+    int rojoMinPixeles = 10;         // píxeles de halo rojo para "tener color"
+    int puntajeColor = 15;           // por tener halo
+    int puntajeColorExtra = 30;      // según cuánto halo (todo con 3 veces el mínimo)
+    int puntajeTamano = 30;          // por parecerse a areaEsperada
+    int puntajeRedondez = 30;        // por ser redondo
+    int areaEsperada = 25;
+    int areaDifMax = 40;             // con esta diferencia de área no hay puntos de tamaño
+    int parejaDistMin = 12;          // distancia (px) entre punto y reflejo
+    int parejaDistMax = 40;
 
-    // Paso 4: color
-    int colorTamanoCuadrado;
-    int colorSMin;      // saturación mínima del halo (común a todos los colores)
-    int colorSMax;
-    // Colores de láser aceptados. El rojo va primero y es el menos exigente; los demás
-    // necesitan más halo para competir (valores en el constructor, detector.cpp)
-    std::vector<ColorLaser> coloresLaser;
+    // Paso 4: ganador
+    int ganadorMinSolitario = 63;
+    int ganadorMinPareja = 65;
+    int ganadorBonoPareja = 20;
+    int puertaRebajaMin = 10;        // dentro de la puerta del EKF los mínimos bajan en esto
+    int puertaRadioMax = 60;         // px: con una puerta más grande (EKF inseguro) no se usa
 
-    // Paso 5: puntaje
-    int puntajeColor;
-    int puntajeColorExtra;
-    int puntajeTamano;
-    int puntajeRedondez;
-    int areaEsperada;
-    int areaDifMax;
-    int parejaDistMin;
-    int parejaDistMax;
+    // Paso 5: autoajuste. Con 0 se usan los valores base, medidos a mano: umbralInicial y la
+    // exposición inicial de la cámara (vivo.shutter, vivo.ganancia). Se puede cambiar en marcha.
+    int autoajuste = 1;
+    int umbralInicial = 105;         // umbral del contraste con que se parte (y fijo sin autoajuste)
+    int autoFondoObjetivo = 50;      // brillo del fondo que se busca mientras no se ve el láser
+    int autoFondoMax = 80;           // sobre esto se baja la exposición aunque se siga el láser
+    int autoPicoMin = 80;            // láser más tenue: se sube la exposición si el fondo deja
+    int autoPicoMax = 240;           // láser más brillante: se baja (saturado pierde el halo)
+    int autoMargenUmbral = 25;       // buscando: umbral = fondo del contraste + este margen
+    int autoUmbralMin = 30;
+    int autoSaturadosMilesimas = 200; // con más píxeles saturados se baja sí o sí (luz de día)
+    int autoGananciaMax = 16;
+    int autoShutterBase = 10000;     // µs: sin franjas con luz de 50 Hz
+    int autoShutterMin = 100;
+    int autoShutterMax = 20000;
+    int autoCuadrosConfirmar = 25;   // cuadros seguidos fuera de rango antes de cambiar la cámara
+    int autoSegundosEntreCambios = 5; // separación mínima entre dos cambios de la cámara (s)
 
-    // Paso 6: elección del ganador
-    int ganadorMinSolitario;
-    int ganadorMinPareja;
-    int ganadorBonoPareja;
-
-private:
-    std::map<std::string,int> mapa;   // nombre -> valor leído del archivo
+    void leerArchivo(const std::string &ruta);      // los que no aparecen quedan como están
+    void escribirArchivo(const std::string &ruta) const;
 };
 
-//===================================================================================
-// VARIABLES GLOBALES
-// Se declaran (extern) pero no se definen: quien arme el main las define.
-//----------------------------------------------------------------------------------
-extern Parametros gParametros;  // parámetros del detector (parte 7)
-extern int FUENTE_FRAME;        // 0 = cámara, 1 = archivo de video, 2 = imagen fija
-extern char* NOMBRE_ARCHIVO;    // archivo para FUENTE_FRAME 1 o 2
+extern Parametros gParametros;  // la define quien arma el main
 
 #endif

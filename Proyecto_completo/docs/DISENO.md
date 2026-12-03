@@ -65,7 +65,7 @@ cfg.latencia = 0.020;                         // L, en ms enteros: p99 de (llega
 ConfigEKF cfg_ekf = ekf_config_por_defecto();
 static Torreta t;
 if (!torreta_iniciar(&t, &cfg, &cfg_ekf)) { /* error */ }
-int fd = uart_abrir("/dev/ttyUSB0");
+int fd = uart_abrir("/dev/serial0");   // GPIO14/15 de la Pi <-> GPIO4/15 de la ESP32 (Serial2)
 
 // Cada vez que haya bytes de la ESP32:
 n = uart_leer(fd, buf, sizeof buf);

@@ -86,7 +86,7 @@ double reloj_a_esp32(const Reloj *r, double t);
 // ================================================================================================
 // Puerto serie hacia la ESP32 y hora de la Raspberry (Linux). Lo minimo para torreta.h.
 
-// Abre el puerto (por ejemplo "/dev/ttyUSB0") en modo crudo, 8N1, sin bloqueo, a TORRETA_BAUDIOS.
+// Abre el puerto (por ejemplo "/dev/serial0") en modo crudo, 8N1, sin bloqueo, a TORRETA_BAUDIOS.
 // Devuelve el descriptor o -1.
 int uart_abrir(const char *puerto);
 // Lee lo que haya (sin esperar): devuelve los bytes leidos (0 si no hay nada, -1 si fallo).
@@ -146,6 +146,12 @@ void torreta_recibir(Torreta *t, const uint8_t *bytes, int n, double t_llegada);
 // (0 si no hay plan). Devuelve lo que devuelve mpc_resolver, o TORRETA_SIN_ESTADO.
 int torreta_cuadro(Torreta *t, double t_captura, const double z[2], double sigma, uint8_t trama[PROTO_MAX],
                    int *largo);
+
+// Donde espera el EKF ver el blanco en el cuadro capturado en t_captura (s, reloj de la Raspberry),
+// con la pose del encoder en ese instante: pixel s y covarianza S (con sigma de la deteccion), como
+// ekf_puerta_imagen. Para que la percepcion lo busque ahi antes de llamar a torreta_cuadro. No
+// modifica nada. Devuelve 0 sin estado de la ESP32, con el EKF sin iniciar o con el blanco detras.
+int torreta_puerta(const Torreta *t, double t_captura, double sigma, double s[2], double S[4]);
 
 #ifdef __cplusplus
 }

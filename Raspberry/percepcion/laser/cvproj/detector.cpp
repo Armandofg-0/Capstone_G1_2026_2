@@ -49,6 +49,7 @@ DetectorLaser::DetectorLaser(){
     fondoAltoF_ = -1.0f;
     saturadaF_ = 0.0f;
     picoLaserF_ = -1.0f;
+    picoCanalF_ = -1.0f;
     umbralF_ = -1.0f;
     cuadrosSinLaser_ = 1000000; // parte "buscando"
     cuadrosPidiendoCambio_ = 0;
@@ -255,7 +256,23 @@ void DetectorLaser::umbralizar(Mat *frame)
     split(*frame, canales);
     // Brillo = el canal más alto de cada píxel. Se guarda en brillo_ para el autoajuste (parte 6)
     brillo_ = max(max(canales[0], canales[1]), canales[2]);
-    threshold(brillo_, *frame, gParametros.umbralGrisMin, gParametros.valorBinario, THRESH_BINARY);
+    if (gParametros.contrasteLocal)
+    {
+        // Top-hat = brillo - apertura (el brillo sin los detalles más chicos que la ventana): queda
+        // solo lo pequeño que brilla más que su entorno
+        int lado = std::max(3, gParametros.contrasteVentana | 1);
+        morphologyEx(brillo_, contraste_, MORPH_TOPHAT, getStructuringElement(MORPH_RECT, Size(lado, lado)));
+        subtract(brillo_, contraste_, apertura_); // lo grande (paredes, lámparas), sin el láser
+        // Entorno de lo claro (lámparas, también las lejanas, más chicas que la ventana): sus bordes y
+        // esquinas tienen contraste alto y no deben fijar el umbral (ver medirEscena). El láser también
+        // queda dentro, pero el umbral mide el fondo, no el láser.
+        threshold(brillo_, cercaLampara_, gParametros.autoFondoMax, 255, THRESH_BINARY);
+        dilate(cercaLampara_, cercaLampara_, getStructuringElement(MORPH_RECT, Size(lado, lado)));
+        canal_ = contraste_;
+    }
+    else
+        canal_ = brillo_;
+    threshold(canal_, *frame, gParametros.umbralGrisMin, gParametros.valorBinario, THRESH_BINARY);
     /*cvtColor(*frame, *frame, COLOR_BGR2GRAY); // Pasamos de BGR (3 canales) a escala de grises (un puro canal)
     // Binarizamos la imagen según un umbralGrisMin, aplicando valorBinario (255) a los valores mayores a dicho umbral
     threshold(*frame, *frame, gParametros.umbralGrisMin, gParametros.valorBinario, THRESH_BINARY);*/
@@ -331,10 +348,25 @@ vector<Candidato>* DetectorLaser::buscarCandidatos(Mat *frame, Mat *frame_bin, v
                 // debe agrandar y para ello se suma medio píxel para corregir esto
                 radio += 0.5f;
 
+                float cx = caja.x + (float)(momento.m10 / momento.m00);
+                float cy = caja.y + (float)(momento.m01 / momento.m00);
+
+                // Contraste local: descarta lo que está pegado a un objeto grande y brillante (esquinas y
+                // bordes de lámparas). Cerca del láser lo grande es la pared, mucho más oscura que el punto.
+                if (gParametros.contrasteLocal && gParametros.contrasteFondoMaxPct > 0 && !apertura_.empty())
+                {
+                    int r = std::max(3, gParametros.contrasteVentana | 1);
+                    Rect zona = Rect((int)cx - r, (int)cy - r, 2 * r + 1, 2 * r + 1) & Rect(0, 0, brillo_.cols, brillo_.rows);
+                    double fondoCerca, pico;
+                    minMaxLoc(apertura_(zona), nullptr, &fondoCerca);
+                    minMaxLoc(brillo_(caja), nullptr, &pico);
+                    if (fondoCerca * 100.0 > pico * gParametros.contrasteFondoMaxPct) continue;
+                }
+
                 // Se llena la ficha del candidato (centroide en coordenadas de la imagen)
                 Candidato nuevo;
-                nuevo.x = caja.x + (float)(momento.m10 / momento.m00);
-                nuevo.y = caja.y + (float)(momento.m01 / momento.m00);
+                nuevo.x = cx;
+                nuevo.y = cy;
                 nuevo.area = area;
                 nuevo.areaCirculoMin = (float)CV_PI * radio * radio;
 
@@ -366,7 +398,7 @@ void DetectorLaser::evaluarCandidatos(vector<Candidato>* candidatos)
 }
 //----------------------------------------------------------------------------------
 // Función que busca el contorno de color alrededor de cada candidato. Prueba cada color de láser de
-// gParametros.coloresLaser (rojo, verde, azul) y se queda con el más convincente. Cada conteo se
+// gParametros.coloresLaser (hoy solo rojo) y se queda con el más convincente. Cada conteo se
 // divide por el mínimo de píxeles de su color (nivel), así el rojo (mínimo más bajo) se prefiere y
 // los demás colores solo ganan si su contorno es claramente mejor.
 void DetectorLaser::contarColor(int TAMANO_CUADRADO, int S_MIN, int S_MAX, vector<Candidato>* candidatos)
@@ -601,7 +633,7 @@ void DetectorLaser::dibujarResultado(Mat *frame, const vector<Candidato>* candid
 
     // Estado del autoajuste en la esquina superior izquierda (umbral y, si la maneja, la cámara)
     ostringstream estado;
-    estado << "umbral " << gParametros.umbralGrisMin;
+    estado << (gParametros.contrasteLocal ? "umbral contraste " : "umbral brillo ") << gParametros.umbralGrisMin;
     if (pipe_) estado << " | shutter " << shutter_ << " us | ganancia " << fixed << setprecision(1) << ganancia_;
     estado << " | auto " << (gParametros.autoAjuste ? "on" : "off");
     putText(*frame, estado.str(), Point(5, 15), FONT_HERSHEY_PLAIN, 1, Scalar(0,255,255));
@@ -694,11 +726,27 @@ DetectorLaser::MedidaEscena DetectorLaser::medirEscena() const
     double saturados = 0;
     for (int i = BRILLO_SATURADO; i < 256; i++) saturados += hist.at<float>(i);
     m.fraccionSaturada = (float)(saturados / brillo_.total());
-    m.fondoMedio = percentilHist(hist, BRILLO_SATURADO, 0.99);
+    // Con contraste local las lámparas no estorban al umbral, pero sí a la cámara si cuentan como
+    // fondo: ahí se usa el percentil 90 (lámparas de menos del 10 % de la imagen no lo mueven)
+    m.fondoMedio = percentilHist(hist, BRILLO_SATURADO, gParametros.contrasteLocal ? 0.90 : 0.99);
     m.fondoAlto  = percentilHist(hist, BRILLO_SATURADO, 0.999);
 
-    // Brillo del láser: el máximo en un cuadrado de 9x9 alrededor del ganador
+    // Canal umbralizado: sin contrasteLocal es el mismo brillo
+    if (canal_.data == brillo_.data)
+        m.fondoCanal = m.fondoAlto;
+    else
+    {
+        // Sin el entorno de las lámparas; si casi toda la imagen es lámpara, con todo
+        Mat histCanal, lejos;
+        if (!cercaLampara_.empty()) lejos = (cercaLampara_ == 0);
+        if (!lejos.empty() && countNonZero(lejos) < (int)(canal_.total() / 10)) lejos.release();
+        calcHist(&canal_, 1, 0, lejos, histCanal, 1, &tamano, rangos);
+        m.fondoCanal = percentilHist(histCanal, 256, 0.999);
+    }
+
+    // Brillo y canal del láser: el máximo en un cuadrado de 9x9 alrededor del ganador
     m.picoLaser = -1.0f;
+    m.picoCanal = -1.0f;
     if (ganador_.esLaser)
     {
         Rect zona = Rect((int)ganador_.x - 4, (int)ganador_.y - 4, 9, 9) & Rect(0, 0, brillo_.cols, brillo_.rows);
@@ -707,6 +755,8 @@ DetectorLaser::MedidaEscena DetectorLaser::medirEscena() const
             double maximo;
             minMaxLoc(brillo_(zona), nullptr, &maximo);
             m.picoLaser = (float)maximo;
+            minMaxLoc(canal_(zona), nullptr, &maximo);
+            m.picoCanal = (float)maximo;
         }
     }
     return m;
@@ -729,18 +779,20 @@ void DetectorLaser::autoajustar()
     if (fondoMedioF_ < 0)
     {
         fondoMedioF_ = m.fondoMedio;
-        fondoAltoF_ = m.fondoAlto;
+        fondoAltoF_ = m.fondoCanal;
         saturadaF_ = m.fraccionSaturada;
     }
     else
     {
         fondoMedioF_ += A * (m.fondoMedio - fondoMedioF_);
-        fondoAltoF_  += A * (m.fondoAlto - fondoAltoF_);
+        fondoAltoF_  += A * (m.fondoCanal - fondoAltoF_);
         saturadaF_   += A * (m.fraccionSaturada - saturadaF_);
     }
     if (m.picoLaser >= 0)
         picoLaserF_ = (picoLaserF_ < 0) ? m.picoLaser : picoLaserF_ + 0.3f * (m.picoLaser - picoLaserF_);
-    if (!siguiendo) picoLaserF_ = -1.0f;
+    if (m.picoCanal >= 0)
+        picoCanalF_ = (picoCanalF_ < 0) ? m.picoCanal : picoCanalF_ + 0.3f * (m.picoCanal - picoCanalF_);
+    if (!siguiendo) picoLaserF_ = picoCanalF_ = -1.0f;
 
     ajustarUmbral(siguiendo);
     if (pipe_) ajustarCamara(siguiendo);
@@ -750,8 +802,8 @@ void DetectorLaser::autoajustar()
 void DetectorLaser::ajustarUmbral(bool siguiendo)
 {
     float objetivo;
-    if (siguiendo && picoLaserF_ > 0)
-        objetivo = (fondoAltoF_ + picoLaserF_) / 2.0f;          // a mitad entre fondo y láser
+    if (siguiendo && picoCanalF_ > 0)
+        objetivo = (fondoAltoF_ + picoCanalF_) / 2.0f;          // a mitad entre fondo y láser
     else
         objetivo = fondoAltoF_ + gParametros.autoMargenUmbral;   // buscando: justo sobre el fondo
     objetivo = std::min(std::max(objetivo, (float)gParametros.autoUmbralMin), (float)(BRILLO_SATURADO - 1));
@@ -802,7 +854,8 @@ void DetectorLaser::ajustarCamara(bool siguiendo)
 
     // Mucha luz: con muchos píxeles saturados se baja sí o sí, y con la mitad de eso no se sube
     // (la histéresis evita que suba y baje una y otra vez)
-    const double limiteSat = gParametros.autoSaturadosMilesimas / 1000.0;
+    // Con contraste local unas lámparas saturadas no molestan: solo cuenta si es mucho más (luz de día)
+    const double limiteSat = gParametros.autoSaturadosMilesimas / 1000.0 * (gParametros.contrasteLocal ? 10 : 1);
     if (saturadaF_ > limiteSat)
     {
         factor = std::min(factor, 0.5);
@@ -873,6 +926,7 @@ void DetectorLaser::aplicarExposicion(double exposicion, const char *motivo)
     fondoMedioF_ = -1.0f;
     if (umbralF_ > 0) umbralF_ = std::min((float)(umbralF_ * escalaBrillo), (float)(BRILLO_SATURADO - 1));
     if (picoLaserF_ > 0) picoLaserF_ = (float)std::min(picoLaserF_ * escalaBrillo, 255.0);
+    if (picoCanalF_ > 0) picoCanalF_ = (float)std::min(picoCanalF_ * escalaBrillo, 255.0);
     cuadrosPidiendoCambio_ = 0;
     cuadrosDesdeCambio_ = 0;
 }
@@ -904,9 +958,10 @@ Parametros::Parametros()
     dilatacionIteraciones = 2;
 
     // Paso 3: candidatos
-    candMaxObjetos = 10;        // más manchas que esto = imagen ruidosa, no se arma ningún candidato
+    candMaxObjetos = 40;        // más manchas que esto = imagen ruidosa, no se arma ningún candidato
+                                // (40: con contraste local cada lámpara lejana es una mancha)
     candAreaMin = 4;            // láser de 2x2 px como mínimo (no se escala) [50]
-    candAreaMax = 150;          // área [700]
+    candAreaMax = 100;          // área [700] (contraste local: el punto entra con su anillo)
 
     // Paso 4: color
     colorTamanoCuadrado = 6;    // longitud [10]: medio lado del cuadrado donde se busca el halo
@@ -915,13 +970,13 @@ Parametros::Parametros()
 
     // Colores de láser. minPixeles es un área (píxeles contados), ya escalada a 640x480 [30].
     // El rojo es el preferido: los demás necesitan el doble de halo para empatar con un rojo,
-    // así que solo ganan si son muy buenos candidatos. Los rangos de verde y azul son de
-    // referencia: hay que ajustarlos con la Pi Camera y la exposición fija.
+    // así que solo ganan si son muy buenos candidatos. Desde 2026-12-02 solo rojo: en las capturas de
+    // la Pi el láser se ve con núcleo blanco y anillo rojo, nunca verde, y el azul y el verde solo daban
+    // falsos positivos (LED azul, bordes de paneles del techo, equipos del mesón). Para otro color,
+    // agregar aquí su rango, ej. {"verde", 40, 75, -1, -1, 20} (520-532 nm).
     coloresLaser = {
         // nombre     rango H 1    rango H 2    minPixeles
         {"rojo",      0,  10,      170, 180,    10},
-        {"verde",    40,  75,       -1,  -1,    20},   // 520-532 nm
-        {"azul",    100, 130,       -1,  -1,    20},   // azul / violeta, 405-450 nm
     };
 
     // Paso 5: puntaje
@@ -929,14 +984,14 @@ Parametros::Parametros()
     puntajeColorExtra = 30;     // puntos extra según cuánto halo hay
     puntajeTamano = 30;         // puntos por parecerse al área esperada
     puntajeRedondez = 30;       // puntos por ser redondo
-    areaEsperada = 40;          // área [120] (la ajusta calibrar())
-    areaDifMax = 67;            // área [200]: diferencia con la que se pierden todos los puntos de tamaño
+    areaEsperada = 25;          // área [120] (la ajusta calibrar())
+    areaDifMax = 40;            // área [200]: diferencia con la que se pierden todos los puntos de tamaño
     parejaDistMin = 12;         // longitud [20]: distancia mínima para formar pareja
     parejaDistMax = 40;         // longitud [70]: distancia máxima para formar pareja
 
     // Paso 6: elección del ganador
     ganadorMinSolitario = 50;   // puntaje mínimo de un solitario
-    ganadorMinPareja = 50;      // puntaje mínimo de una pareja
+    ganadorMinPareja = 65;      // puntaje mínimo de una pareja (con 50 ganaban dos manchas débiles de 30-36)
     ganadorBonoPareja = 20;     // bonificación de pareja
 
     // Parte 6: cámara de la Pi y autoajuste. Valores de partida de la calibración del 2026-11-30
@@ -949,7 +1004,7 @@ Parametros::Parametros()
     camSaturacionCent = 150;
     autoAjuste = 1;
     autoFondoObjetivo = 50;     // en la escena calibrada el fondo quedó en ~50-80 con el láser en ~150
-    autoFondoMax = 120;
+    autoFondoMax = 80;          // sobre esto la cámara baja la exposición aunque esté siguiendo el láser
     autoPicoMin = 80;
     autoPicoMax = 240;
     autoMargenUmbral = 25;
@@ -960,6 +1015,15 @@ Parametros::Parametros()
     autoShutterMin = 100;
     autoShutterMax = 20000;
     autoCuadrosConfirmar = 10;
+
+    // Contraste local (ver detector.h). Encendido por defecto desde 2026-12-02: con lámparas en la
+    // escena el modo brillo perdía el láser (umbral y cámara seguían a las lámparas). Probado en vivo
+    // en la Pi con ventana 25, candAreaMax 100, areaEsperada 25, areaDifMax 40, candMaxObjetos 40:
+    // cámara estable en ~8 ms, láser en 74 % de los cuadros moviéndolo, sin falsos positivos vistos.
+    // Con contrasteLocal 0 vuelve el modo brillo (usar áreas más chicas, ej. 40/12/30).
+    contrasteLocal = 1;
+    contrasteVentana = 25;
+    contrasteFondoMaxPct = 50;
 }
 //----------------------------------------------------------------------------------
 // Función que carga los parámetros desde un archivo de texto (para ajustar en la Pi sin recompilar).
@@ -1039,6 +1103,9 @@ void Parametros::leerArchivo(string nombreArchivo)
     if(mapa.find("autoShutterMin") != mapa.end()) autoShutterMin = mapa["autoShutterMin"];
     if(mapa.find("autoShutterMax") != mapa.end()) autoShutterMax = mapa["autoShutterMax"];
     if(mapa.find("autoCuadrosConfirmar") != mapa.end()) autoCuadrosConfirmar = mapa["autoCuadrosConfirmar"];
+    if(mapa.find("contrasteLocal") != mapa.end()) contrasteLocal = mapa["contrasteLocal"];
+    if(mapa.find("contrasteVentana") != mapa.end()) contrasteVentana = mapa["contrasteVentana"];
+    if(mapa.find("contrasteFondoMaxPct") != mapa.end()) contrasteFondoMaxPct = mapa["contrasteFondoMaxPct"];
 }
 //----------------------------------------------------------------------------------
 // Función que guarda todos los parámetros actuales en un archivo de texto, con el mismo formato que
@@ -1097,6 +1164,9 @@ void Parametros::escribirArchivo(string nombreArchivo)
     archivo << "autoShutterMin" << endl << autoShutterMin << endl;
     archivo << "autoShutterMax" << endl << autoShutterMax << endl;
     archivo << "autoCuadrosConfirmar" << endl << autoCuadrosConfirmar << endl;
+    archivo << "contrasteLocal" << endl << contrasteLocal << endl;
+    archivo << "contrasteVentana" << endl << contrasteVentana << endl;
+    archivo << "contrasteFondoMaxPct" << endl << contrasteFondoMaxPct << endl;
 
     archivo.close();
 }

@@ -117,7 +117,7 @@ Si la ESP32 se reinicia, su reloj vuelve atrás. La Raspberry lo detecta y empie
 La cámara y la detección son del programa principal. Uso:
 ```c
 torreta_iniciar(&t, &cfg_mpc, &cfg_ekf);   // cfg_mpc.latencia en ms enteros, p. ej. 0.020
-fd = uart_abrir("/dev/ttyUSB0");
+fd = uart_abrir("/dev/serial0");   // GPIO14/15 de la Pi <-> GPIO4/15 de la ESP32 (Serial2)
 // cada vez que haya bytes:   n = uart_leer(fd, buf, sizeof buf); torreta_recibir(&t, buf, n, uart_ahora());
 // por cada cuadro:           torreta_cuadro(&t, t_captura, hay_det ? z : NULL, sigma, trama, &largo);
 //                            if (largo) uart_escribir(fd, trama, largo);
@@ -125,7 +125,8 @@ fd = uart_abrir("/dev/ttyUSB0");
 
 ### 5.4 UART
 
-- **Velocidad:** 921600 baudios.
+- **Velocidad:** 921600 baudios, 8N1.
+- **Pines:** UART2 de la ESP32, RX = GPIO4 (desde TXD de la Pi, GPIO14, pin 8) y TX = GPIO15 (hacia RXD de la Pi, GPIO15, pin 10), más GND común. En la Pi, `/dev/serial0`. La UART0 de la ESP32 (USB) queda como consola a 115200.
 - **Trama:** `A5 5A | tipo | carga de largo fijo según el tipo | CRC-16/CCITT` sobre el tipo y la carga, en little-endian. El largo fijo evita un campo de largo. La marca y el CRC bastan para resincronizarse.
 - **Plan** (Raspberry → ESP32), 55 bytes (~0,6 ms):
   - `id` (2);
@@ -135,7 +136,7 @@ fd = uart_abrir("/dev/ttyUSB0");
   - `t_estado` (8), `id` del plan vigente (2) y banderas (1);
   - `q` y `q̇` comandados: el x0 del MPC;
   - `q` del encoder: la pose real, la que necesita el EKF.
-- **Banderas:** sin plan, frenando por fin de plan, drivers apagados.
+- **Banderas:** sin plan, frenando por fin de plan, encoder de pan o de tilt sin respuesta.
 
 ### 5.5 Sincronización de relojes
 
@@ -189,5 +190,5 @@ El firmware compila con `pio run` en [esp32/](../esp32/). El puerto serie (`uart
 
 1. ~~Configurar el MPC con los valores del firmware.~~ Hecho: `torreta_config_mpc()` los toma de [parametros.h](../esp32/src/parametros.h), el mismo header que usa la ESP32 (recorrido = límites − `MARGEN_LIMITE`, `qd_max`, `u_max`, `frenado` y `Ts`).
 2. **Conectar la percepción:** `torreta_cuadro` con el timestamp de captura de libcamera, que está en el mismo reloj que `uart_ahora()`.
-3. **Medir L:** durante unos minutos, registrar la llegada de cada plan a la ESP32 menos su `t_estado`. Elegir L = p99, redondeado hacia arriba al ms. Si L tuviera que superar 0,2 s, subir `MPC_HISTORIA`.
+3. **Medir L:** durante unos minutos, registrar la llegada de cada plan a la ESP32 menos su `t_estado`. Elegir L = p99, redondeado hacia arriba al ms. Si L tuviera que superar 0,2 s, subir `MPC_HISTORIA`. La ESP32 ya lo mide: cada 10 s muestra por la consola USB (`pio device monitor`, 115200) el margen `t_inicio − llegada` acumulado desde el arranque (planes, tardíos, mínimo, p1 y mediana, en ms). Como llegada − `t_estado` = L − margen, la L mínima es la L actual (`mpc.latencia`) menos el p1 del margen.
 4. **Opcional:** medir una vez el retardo mínimo del USB-UART y sumarlo a `retardo_min` del reloj.

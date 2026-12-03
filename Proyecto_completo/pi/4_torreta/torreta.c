@@ -248,6 +248,16 @@ static void pose_en(const Torreta *t, double s, double q[2])
     q[1] = b->q_enc[1];
 }
 //---------------------------------------------------------------------------
+int torreta_puerta(const Torreta *t, double t_captura, double sigma, double s[2], double S[4])
+{
+    if (t->hist_n == 0)
+        return 0;
+    const double t_m = reloj_a_esp32(&t->reloj, t_captura);
+    double q[2];
+    pose_en(t, t_m, q);
+    return ekf_puerta_imagen(&t->ekf, &t->mpc.cfg.geo, q, t_m, sigma, s, S);
+}
+//---------------------------------------------------------------------------
 int torreta_cuadro(Torreta *t, double t_captura, const double z[2], double sigma, uint8_t trama[PROTO_MAX],
                    int *largo)
 {

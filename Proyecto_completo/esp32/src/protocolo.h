@@ -39,7 +39,10 @@ typedef struct {
     float q_enc[2];    // posicion medida por el encoder (rad): pose para el EKF
 } Estado;
 
-#define ESTADO_DRIVERS_OFF 0x04 // un eje salio de su recorrido: drivers apagados
+// Encoder (AS5600) del eje sin respuesta: su driver queda apagado y su q_enc es la ultima lectura.
+// La ESP32 reintenta cada 1 s.
+#define ESTADO_SIN_ENC_PAN 0x08
+#define ESTADO_SIN_ENC_TILT 0x10
 // ==========================================================================================
 // Funciones:
 // Codifican la trama completa en buf (PROTO_MAX bytes) y devuelven su largo.

@@ -129,6 +129,14 @@ public:
     float gananciaActual() const { return ganancia_; }
     // true si el detector maneja la cámara (rpicam-vid) y por lo tanto puede ajustarla
     bool controlaCamara() const { return pipe_ != nullptr; }
+    // Lo que mide el autoajuste (para el modo sin ventanas de main.cpp): fondo (percentil 99,
+    // promedio móvil; -1 justo después de cambiar la cámara), brillo del láser (-1 si no se sigue),
+    // fracción saturada y manchas del último cuadro
+    float fondoActual() const { return fondoMedioF_; }
+    float picoLaserActual() const { return picoLaserF_; }
+    float picoCanalActual() const { return picoCanalF_; }
+    float saturadaActual() const { return saturadaF_; }
+    int manchasActuales() const { return numObjetos_; }
 
     // Autocalibración antigua en dos fases (comentada en detector.cpp, reemplazada por el autoajuste).
     // Ojo: llamarla da error al enlazar (undefined reference).
@@ -142,6 +150,8 @@ private:
         float fondoAlto;         // percentil 99.9 de los píxeles no saturados
         float fraccionSaturada;  // fracción de píxeles con brillo >= 250
         float picoLaser;         // brillo máximo en el punto ganador, o -1 si no hubo ganador
+        float fondoCanal;        // percentil 99.9 del canal que se umbraliza (brillo o contraste local)
+        float picoCanal;         // máximo de ese canal en el punto ganador, o -1
     };
     MedidaEscena medirEscena() const;
     // Llama a ajustarUmbral y, si el detector maneja la cámara, a ajustarCamara
@@ -164,6 +174,10 @@ private:
     cv::Mat frame_bin;         // máscara de brillo SIN morfología: mide el tamaño real del punto
 
     cv::Mat brillo_;           // brillo del último cuadro (máx de B, G, R), lo mide el autoajuste
+    cv::Mat contraste_;        // contraste local del brillo (top-hat), solo con contrasteLocal
+    cv::Mat apertura_;         // brillo - contraste_: solo lo grande (paredes, lámparas)
+    cv::Mat cercaLampara_;     // 255 cerca de lo claro (brillo_ > autoFondoMax): fuera del fondo del umbral
+    cv::Mat canal_;          // el que se umbraliza: contraste_ o brillo_ (sin copia)
 
     cv::VideoCapture camara;   // cámara o archivo de video abierto en abrirFuente
 
@@ -179,6 +193,7 @@ private:
 
     // Estado del autoajuste (parte 6): promedios móviles y contadores
     float fondoMedioF_, fondoAltoF_, saturadaF_, picoLaserF_, umbralF_;
+    float picoCanalF_;             // pico del láser en el canal umbralizado (= picoLaserF_ sin contrasteLocal)
     int cuadrosSinLaser_;          // cuadros seguidos sin ganador
     int cuadrosPidiendoCambio_;    // cuadros seguidos en que la cámara quedó fuera de rango
     int cuadrosDesdeCambio_;       // cuadros desde el último cambio de cámara
@@ -266,6 +281,13 @@ public:
     int autoShutterMin;           // shutter mínimo (µs), para escenas con mucha luz
     int autoShutterMax;           // shutter máximo (µs); además se limita a lo que permite camFps
     int autoCuadrosConfirmar;     // cuadros seguidos fuera de rango antes de cambiar la cámara
+
+    // Contraste local: se umbraliza cuánto más brilla cada píxel que su entorno (top-hat), no su
+    // brillo absoluto. Una lámpara o una pared clara son grandes y quedan en ~0 por dentro; el láser
+    // es un punto pequeño y queda completo, sea del color que sea.
+    int contrasteLocal;           // 1 = umbral sobre el contraste local; 0 = sobre el brillo (como antes)
+    int contrasteFondoMaxPct;     // descarta manchas con algo grande más brillante que este % de su pico cerca (bordes de lámparas)
+    int contrasteVentana;        // lado (px) del entorno: más grande que el láser, más chico que una lámpara
 
 private:
     std::map<std::string,int> mapa;   // nombre -> valor leído del archivo
