@@ -1,3 +1,10 @@
 build/
 __pycache__/
 esp32/.pio/
+
+# Archivos intermedios de LaTeX (se deja solo el .tex y el .pdf)
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz

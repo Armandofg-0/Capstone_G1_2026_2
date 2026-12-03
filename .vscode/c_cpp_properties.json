@@ -8,7 +8,8 @@
             // que en la 4.6 de la Pi). Para compilar se usa WSL igual.
             "name": "Win32",
             "includePath": [
-                "${workspaceFolder}/Raspberry/**",
+                "${workspaceFolder}/pruebas/Raspberry/**",
+                "${workspaceFolder}/Proyecto_completo/pi/**",
                 "${env:USERPROFILE}/opencv/build/include"
             ],
             "cppStandard": "c++17",
@@ -20,7 +21,8 @@
             "name": "Linux",
             "compilerPath": "/usr/bin/g++",
             "includePath": [
-                "${workspaceFolder}/Raspberry/**",
+                "${workspaceFolder}/pruebas/Raspberry/**",
+                "${workspaceFolder}/Proyecto_completo/pi/**",
                 "/usr/include/opencv4"
             ],
             "cppStandard": "c++17",

@@ -91,7 +91,7 @@ Decisiones tomadas con el equipo:
 | `tests/detector_laser/` | `prueba_capturas.cpp` (prueba sin cámara) y 13 capturas reales de la Pi. |
 
 La versión de desarrollo, con su modo sin ventanas y sus herramientas de debug, sigue en
-`Raspberry/percepcion/laser/cvproj/`. Con las 13 capturas de `tests/detector_laser/` más 2 de la
+`pruebas/Raspberry/percepcion/laser/cvproj/`. Con las 13 capturas de `tests/detector_laser/` más 2 de la
 cámara apuntando sin láser (15 en total, 60 cuadros cada una) se comparó cuadro a cuadro con el
 detector de este proyecto. Las dos versiones dan exactamente lo mismo.
 

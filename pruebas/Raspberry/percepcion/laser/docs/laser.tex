@@ -71,7 +71,7 @@
 \title{\textbf{El detector de puntero láser, explicado con calma}\\[4pt]
   \large Cómo encuentra la torreta un punto de luz en la imagen,\\
   cómo se calibra sola, y qué hace cada pieza del código}
-\author{Capstone G1 2026-2 \quad·\quad \texttt{Raspberry/percepcion/laser/cvproj}}
+\author{Capstone G1 2026-2 \quad·\quad \texttt{pruebas/Raspberry/percepcion/laser/cvproj}}
 \date{\today}
 
 \begin{document}
@@ -229,7 +229,7 @@ El detector se puede usar de dos maneras:
   \item \textbf{Dentro de la torreta}, como perfil \code{cvproj}: la torreta captura los cuadros y
         llama a \code{procesarImagen(bgr)}, que hace los pasos 1 a 6 sin tocar la imagen. Los
         parámetros se leen de \archivo{config/cvproj.txt}. El perfil \code{laser} anterior, con el
-        \code{SpotTracker} basado en CFAR (\archivo{Raspberry/seguidores/}), sigue disponible para
+        \code{SpotTracker} basado en CFAR (\archivo{pruebas/Raspberry/seguidores/}), sigue disponible para
         comparar.
 \end{itemize}
 
@@ -1300,7 +1300,7 @@ Integración &
 \small
 \begin{tabular}{>{\ttfamily}l p{7.6cm}}
 \toprule
-\textrm{\textbf{Archivo} (en \texttt{Raspberry/})} & \textbf{Para qué mirarlo} \\
+\textrm{\textbf{Archivo} (en \texttt{pruebas/Raspberry/})} & \textbf{Para qué mirarlo} \\
 \midrule
 \ldots/cvproj/detector.h     & \code{Candidato}, \code{DetectorLaser}, \code{Parametros}. \\
 \ldots/cvproj/detector.cpp   & Pasos 0–7 (partes 1–5), autoajuste (parte 6), parámetros (parte 7). \\
@@ -1312,6 +1312,6 @@ seguidores/spottracker.*               & El detector CFAR, contra el que compara
 \bottomrule
 \end{tabular}
 \end{center}
-{\footnotesize\color{gris}\texttt{\ldots} $=$ \texttt{Raspberry/percepcion/laser}.}
+{\footnotesize\color{gris}\texttt{\ldots} $=$ \texttt{pruebas/Raspberry/percepcion/laser}.}
 
 \end{document}

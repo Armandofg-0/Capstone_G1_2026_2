@@ -6,7 +6,7 @@
             "name": "codegen: mpc.py",
             "type": "debugpy",
             "request": "launch",
-            "program": "${workspaceFolder}/MPC/codegen/mpc.py",
+            "program": "${workspaceFolder}/pi/3_control/codegen/mpc.py",
             "python": "C:/Users/fuent/acados/venv/Scripts/python.exe",
             "args": [],
             "env": { "ACADOS_SOURCE_DIR": "C:/Users/fuent/acados" },

@@ -652,7 +652,7 @@ def empaquetar(carpeta):
     print(f"\nResultados en: {carpeta}")
     print(f"Paquete:       {ruta_tar}")
     print("Para copiarlo al PC (en PowerShell, desde la carpeta del repo):")
-    print(f"  scp {getpass.getuser()}@{ip}:{ruta_tar} Raspberry/percepcion/laser/cvproj/calibracion/resultados/")
+    print(f"  scp {getpass.getuser()}@{ip}:{ruta_tar} pruebas/Raspberry/percepcion/laser/cvproj/calibracion/resultados/")
 
 
 def main():
