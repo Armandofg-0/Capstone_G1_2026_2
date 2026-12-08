@@ -1,5 +1,6 @@
-# Transicion del modelo de Singer para un intervalo arbitrario Delta t (un eje).
-#
+# singer.py: transicion del modelo de Singer para un intervalo arbitrario Delta t (un eje).
+
+# Ideas clave:
 # Modelo continuo [posicion, velocidad, aceleracion] con aceleracion de Ornstein-Uhlenbeck:
 #     x_dot = A x + B w,  A = [[0,1,0],[0,0,1],[0,0,-alfa]],  B = [0;0;1],  alfa = 1/tau_m,
 # con w blanco de densidad q_c = 2 alfa sigma_m^2 (asi la aceleracion estacionaria tiene desviacion sigma_m).
@@ -16,6 +17,10 @@ import os
 
 import sympy as sp
 
+# ==========================================================================================
+# Derivacion simbolica:
+# -------------------------------------------------------------
+# Simbolos y modelo continuo:
 dt, al, sm = sp.symbols("dt alpha sigma_m", positive=True)
 s = sp.symbols("s", positive=True)
 b = sp.symbols("b", positive=True)  # b = alfa Delta t
@@ -23,17 +28,18 @@ b = sp.symbols("b", positive=True)  # b = alfa Delta t
 A = sp.Matrix([[0, 1, 0], [0, 0, 1], [0, 0, -al]])
 B = sp.Matrix([0, 0, 1])
 qc = 2 * al * sm**2
-
+# -------------------------------------------------------------
+# F y Q exactas:
 F = sp.simplify((A * dt).exp())
 Fs = (A * s).exp()
 Q = (Fs * B * qc * B.T * Fs.T).applyfunc(lambda e: sp.integrate(sp.expand(e), (s, 0, dt)))
 Q = sp.simplify(Q)
-
+# -------------------------------------------------------------
 # Comprobaciones: F es la de Singer clasica y Q es simetrica.
 assert sp.simplify(F[0, 2] - (al * dt - 1 + sp.exp(-al * dt)) / al**2) == 0
 assert sp.simplify(F[2, 2] - sp.exp(-al * dt)) == 0
 assert sp.simplify(Q - Q.T) == sp.zeros(3, 3)
-
+# -------------------------------------------------------------
 # Serie de Taylor en b alrededor de 0 (alfa = b/Delta t): con b < 0.5 y orden 16, el primer termino
 # omitido es ~0.5^16/16! < 1e-17 relativo.
 ORDEN = 17
@@ -44,9 +50,13 @@ Q_t = Q_b.applyfunc(lambda e: sp.series(sp.simplify(e), b, 0, ORDEN).removeO())
 # En el limite b -> 0 (tau_m -> inf) se recupera la aceleracion constante (CA).
 assert sp.simplify(F_t.subs(b, 0) - sp.Matrix([[1, dt, dt**2 / 2], [0, 1, dt], [0, 0, 1]])) == sp.zeros(3, 3)
 
-B_TAYLOR = "0.5"
+B_TAYLOR = "0.5"  # por debajo de este b se usa la serie
 
 
+# ==========================================================================================
+# Generacion del C:
+# -------------------------------------------------------------
+# Lineas C que calculan la matriz M (3x3) con subexpresiones comunes (cse).
 def asignaciones(M, nombre, subs):
     pref = nombre.lower() + "t"  # temporales distintos para F y Q en un mismo bloque
     reps, red = sp.cse([M[i, j] for i in range(3) for j in range(3)], symbols=sp.numbered_symbols(pref))
@@ -55,6 +65,8 @@ def asignaciones(M, nombre, subs):
     return "\n".join(out)
 
 
+# -------------------------------------------------------------
+# Texto completo de singer_gen.c (la rama Taylor y la exacta).
 def generar():
     sd = {dt: sp.Symbol("dt"), al: sp.Symbol("a"), sm: sp.Symbol("sigma_m"), b: sp.Symbol("b")}
     return f"""// GENERADO por codegen/singer.py (sympy). No editar a mano: cambiar el script y volver
@@ -79,6 +91,9 @@ void singer_FQ(double dt, double tau_m, double sigma_m, double F[9], double Q[9]
 """
 
 
+# ==========================================================================================
+# Main:
+# Escribe singer_gen.c junto a este script.
 if __name__ == "__main__":
     ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "singer_gen.c")
     with open(ruta, "w", encoding="utf-8", newline="\n") as f:

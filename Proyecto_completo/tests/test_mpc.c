@@ -864,7 +864,7 @@ static void latencia_variable_con_sello_estable(void)
     enum { CICLOS = 300, TICKS = 20 }; // 6 s; 1 ms por tick
     static struct {
         int64_t t_arr; // us
-        uint8_t trama[PROTO_MAX];
+        uint8_t trama[PROTOCOLO_LARGO_MAX];
         int largo, entregado;
     } pl[CICLOS];
     MpcConfig p = mpc_config_por_defecto();
@@ -875,9 +875,9 @@ static void latencia_variable_con_sello_estable(void)
     unsigned sem = 2024u;
     Ejecutor ej;
     Lector lector;
-    ej_iniciar(&ej, (int64_t)llround(Ts * 1e6), p.frenado * p.u_max);
-    proto_iniciar(&lector);
-    CHECK(PLAN_N == MPC_HORIZONTE);
+    ejecutor_iniciar(&ej, (int64_t)llround(Ts * 1e6), p.frenado * p.u_max);
+    protocolo_iniciar(&lector);
+    CHECK(HORIZONTE_MPC == MPC_HORIZONTE);
     CHECK(mpc_iniciar(&nm, &p));
     for (int k = 0; k < CICLOS; ++k) {
         const int64_t t_a = (int64_t)k * TICKS * 1000; // us
@@ -895,10 +895,10 @@ static void latencia_variable_con_sello_estable(void)
                     u_ant[j] = U[0][j];
                 }
         Plan plan = {(uint16_t)k, t_a + (int64_t)llround(p.latencia * 1e6)};
-        for (int i = 0; i < PLAN_N; ++i)
+        for (int i = 0; i < HORIZONTE_MPC; ++i)
             for (int j = 0; j < 2; ++j)
                 plan.U[i][j] = (float)U[i][j];
-        pl[k].largo = proto_plan_codificar(&plan, p.u_max, pl[k].trama);
+        pl[k].largo = protocolo_codificar_plan(&plan, p.u_max, pl[k].trama);
         pl[k].t_arr = 1000 * (int64_t)ceil((5.0 + 145.0 * r[2]) - 1e-9) + t_a;
         pl[k].entregado = 0;
         for (int m = 0; m < TICKS; ++m) { // el actuador durante [t_a, t_a + Ts)
@@ -906,15 +906,15 @@ static void latencia_variable_con_sello_estable(void)
             for (int j = k > 16 ? k - 16 : 0; j <= k; ++j) // tramas que llegaron
                 if (!pl[j].entregado && pl[j].t_arr <= ahora) {
                     for (int b = 0; b < pl[j].largo; ++b)
-                        if (proto_leer(&lector, pl[j].trama[b]) == PROTO_PLAN) {
+                        if (protocolo_leer(&lector, pl[j].trama[b]) == PROTOCOLO_PLAN) {
                             Plan q;
-                            proto_plan_de(&lector, p.u_max, &q);
-                            ej_recibir(&ej, &q, ahora);
+                            protocolo_decodificar_plan(&lector, p.u_max, &q);
+                            ejecutor_recibir(&ej, &q, ahora);
                         }
                     pl[j].entregado = 1;
                 }
             double u[2];
-            ej_aceleracion(&ej, ahora, x + 2, dt, u);
+            ejecutor_aceleracion(&ej, ahora, x + 2, dt, u);
             tramo(x, u, dt);
         }
         if (k >= 50) {

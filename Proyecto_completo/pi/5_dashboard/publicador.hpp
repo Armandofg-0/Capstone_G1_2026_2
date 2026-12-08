@@ -1,7 +1,8 @@
-// dashboard_sencillo.pdf, seccion "El lazo deja el cuadro y sigue" (Publicador::publicar) y
-// "El hilo del dashboard" (Publicador::bucle). Puente entre el hilo del lazo (pi/main.cpp) y el
-// servidor del dashboard. Es la parte en C++ del dashboard; la parte en C esta en dashboard.h/.c.
-//
+// publicador.hpp: puente entre el hilo del lazo (pi/main.cpp) y el servidor del dashboard. Es la
+// parte en C++ del dashboard; la parte en C esta en dashboard.h/.c (dashboard_sencillo.pdf, seccion
+// "El lazo deja el cuadro y sigue" (Publicador::publicar) y "El hilo del dashboard" (Publicador::bucle)).
+
+// Ideas clave:
 // El codigo de esta carpeta se recomienda leerlo junto a dashboard_sencillo.pdf, que sigue este
 // orden:
 //
@@ -63,6 +64,9 @@
 #include <thread>
 #include <utility>
 
+// ==========================================================================================
+// Triple buffer:
+// -------------------------------------------------------------
 // Triple buffer sin bloqueo, para un escritor y un lector (seccion "El lazo deja el cuadro y
 // sigue"). El escritor (el hilo del lazo) nunca espera; el lector (el hilo del dashboard) se
 // queda siempre con lo ultimo escrito, y lo intermedio que no alcanzo a leer se pierde.
@@ -108,15 +112,21 @@ private:
     std::atomic<unsigned> medio_;  // indice de la intermedia | NUEVO
     unsigned escr_, lect_;         // de uso exclusivo del escritor y del lector
 };
-
+// ==========================================================================================
+// Publicador:
+// -------------------------------------------------------------
+// Lo que el lazo deja en el triple buffer en cada cuadro:
 struct Publicacion {
     cv::Mat img;
     DatosCuadro d;
     long long n;  // numero de publicacion, lo pone publicar (cuenta los descartes)
 };
-
+// -------------------------------------------------------------
+// Clase que usa main.cpp: publicar (hilo del lazo) y los pedidos de la pagina (cualquier hilo).
 class Publicador {
 public:
+    // -------------------------------------------------------------
+    // Ciclo de vida:
     Publicador(const ParamsDashboard &p, const std::string &pagina);
     ~Publicador();  // detiene y une el hilo, y destruye el servidor (haya o no iniciado)
     Publicador(const Publicador &) = delete;
@@ -125,12 +135,14 @@ public:
     // Crea el servidor y lanza el hilo. false si servidor_crear fallo (p. ej. puerto ocupado).
     bool iniciar();
 
+    // -------------------------------------------------------------
     // "El lazo deja el cuadro y sigue". Hilo del lazo: solo TripleBuffer::escribir. La imagen
     // se toma por referencia (cabecera de cv::Mat, sin clone). Precondicion: la fuente entrega
     // un cv::Mat nuevo por cuadro y no vuelve a escribir en uno ya publicado, porque el hilo
     // del publicador puede estar codificandolo.
     void publicar(const cv::Mat &img, const DatosCuadro &d);
 
+    // -------------------------------------------------------------
     // "Los pedidos de la pagina": el hilo del publicador los deja en atomicos y el lazo los lee
     // (y consume) al comienzo de su vuelta. Gana el ultimo pedido de cada tipo.
     //
@@ -161,8 +173,11 @@ public:
     int comandoPedido() { return comando_.exchange(COMANDO_NINGUNO); }
 
 private:
+    // -------------------------------------------------------------
+    // Hilo del publicador (publicador.cpp):
     void bucle();
-
+    // -------------------------------------------------------------
+    // Variables:
     ParamsDashboard p_;
     std::string pagina_;
     Servidor *s_ = nullptr;

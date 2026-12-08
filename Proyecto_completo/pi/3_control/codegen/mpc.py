@@ -1,7 +1,8 @@
-# Genera el solver de acados del MPC en esta misma carpeta (pi/3_control/codegen), junto a este script.
+# mpc.py: genera el solver de acados del MPC en esta misma carpeta (pi/3_control/codegen), junto a este script.
 # Se corre a mano, una vez, y cada vez que cambie el periodo, el horizonte o el problema; despues
 # la compilacion (CMakeLists.txt) solo usa el C generado, sin Python.
-#
+
+# Ideas clave:
 # Uso (con el venv de acados):
 #     ACADOS_SOURCE_DIR=<acados> <acados>/venv/Scripts/python -I pi/3_control/codegen/mpc.py [T_s N escala_costo]
 # Por defecto: T_s = 1/50 s (50 fps), N = 10 nodos (0,2 s), escala_costo = 1e-4.
@@ -12,6 +13,9 @@ import casadi as ca
 import numpy as np
 from acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
 
+# ==========================================================================================
+# Parametros:
+# -------------------------------------------------------------
 # Periodo (s), horizonte (nodos) y escala del costo: los fija la linea de comandos (ver Uso).
 TS = N = ESCALA_COSTO = None
 TS_DEF, N_DEF, ESCALA_DEF = 1.0 / 50.0, 10, 1e-4 # valores por defecto (ver docs/DISENO.md, "Calibración a 50 fps")
@@ -21,7 +25,9 @@ QP_ITER_MAX = 50 # tope de iteraciones del QP con que se crea el solver (ver ocp
 NOMBRE = "MPC"
 
 
-# ----------------------------------------------------------------------------------
+# ==========================================================================================
+# Funciones:
+# -------------------------------------------------------------
 # Modelo de CasADi para el MPC: doble integrador discreto exacto de los dos ejes.
 # El costo es lineal (LINEAR_LS, ver ocp), asi que el modelo no lleva parametros: la prediccion
 # del blanco entra solo como referencia (yref), que mpc.c fija en cada ciclo.
@@ -41,7 +47,7 @@ def modelo():
     # dinámica del sistema (doble integrador discreto exacto).
     modelo.disc_dyn_expr = ca.vertcat(q + TS * qd + 0.5 * TS**2 * u, qd + TS * u)
     return modelo
-# ----------------------------------------------------------------------------------
+# -------------------------------------------------------------
 # Optimal Control Problem (OCP) de acados: horizonte, costo, restricciones y opciones del solver.
 def ocp(salida):
     # Construccion del OCP a partir del modelo:
@@ -132,7 +138,10 @@ def ocp(salida):
     o.code_gen_options.code_export_directory = salida
     o.code_gen_options.json_file = os.path.join(salida, NOMBRE + ".json")
     return o
-# ----------------------------------------------------------------------------------
+
+
+# ==========================================================================================
+# Main:
 # Genera el codigo C del solver en <salida>:
 if __name__ == "__main__":
     salida = os.path.dirname(os.path.abspath(__file__)) # pi/3_control/codegen

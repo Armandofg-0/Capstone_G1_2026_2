@@ -1,5 +1,7 @@
-// dashboard_sencillo.pdf, seccion "El hilo del dashboard". Puente entre el lazo de control y
-// el servidor web. El lazo no puede esperar a la red, asi que solo deja su ultimo cuadro en un
+// publicador.cpp: puente entre el lazo de control y el servidor web (dashboard_sencillo.pdf,
+// seccion "El hilo del dashboard").
+
+// Ideas clave: el lazo no puede esperar a la red, asi que solo deja su ultimo cuadro en un
 // "triple buffer" (una caja compartida donde siempre queda lo mas reciente) y sigue. Un hilo
 // aparte, el de este archivo, toma de ahi, comprime la imagen a JPEG, arma los eventos con los
 // datos y atiende el servidor. Interfaz e indice de la carpeta: publicador.hpp.
@@ -17,14 +19,17 @@
 // namespace { ... } sin nombre: lo de adentro solo existe en este archivo (equivale a "static"
 // en C), asi sus nombres no chocan con otros archivos.
 namespace {
-
+// ==========================================================================================
+// Constantes:
+// -------------------------------------------------------------
 const int ESPERA_MS = 2;          // espera de servidor_atender y duracion minima de una vuelta
 const size_t CAP_META = 4096;     // cabe el peor caso de datos_cuadro_json (H16)
 const size_t CAP_SALUD = 1024;
 const size_t CAP_EVENTO = 8192;
-
-// "Los paneles y la salud de la Pi": armado del evento SSE de los paneles, sin asignar memoria.
-//
+// ==========================================================================================
+// Funciones auxiliares ("Los paneles y la salud de la Pi": armado del evento SSE de los:
+// paneles, sin asignar memoria)
+// -------------------------------------------------------------
 // Copia txt al final de dst (largo n). false si no cabe.
 bool agregar(char *dst, size_t cap, size_t &n, const char *txt, size_t k)
 {
@@ -34,17 +39,19 @@ bool agregar(char *dst, size_t cap, size_t &n, const char *txt, size_t k)
     dst[n] = '\0';
     return true;
 }
-
+// -------------------------------------------------------------
+// Igual, con txt terminado en '\0'.
 bool agregar(char *dst, size_t cap, size_t &n, const char *txt)
 {
     return agregar(dst, cap, n, txt, std::strlen(txt));
 }
-
+// -------------------------------------------------------------
+// Estadisticas propias del publicador (las del servidor estan en EstadisticasServidor):
 struct EstadisticasPublicador {
     double fps_video;
     long long descartes, eventos_perdidos;
 };
-
+// -------------------------------------------------------------
 // Las estadisticas del servidor y las del publicador, como objeto JSON. -1 si no cabe.
 int servidor_json(const EstadisticasServidor &e, const EstadisticasPublicador &ep, char *dst,
                   size_t cap)
@@ -63,7 +70,7 @@ int servidor_json(const EstadisticasServidor &e, const EstadisticasPublicador &e
         ep.eventos_perdidos);
     return (n < 0 || (size_t)n >= cap) ? -1 : n;
 }
-
+// -------------------------------------------------------------
 // {"cuadro":...,"salud":...,"servidor":...} en dst, sin asignar memoria. d = NULL da "cuadro":null.
 // Devuelve el largo, o -1 si no cabe.
 int armar_evento(const DatosCuadro *d, const Salud &salud, const EstadisticasServidor &e,
@@ -91,13 +98,15 @@ int armar_evento(const DatosCuadro *d, const Salud &salud, const EstadisticasSer
 }
 
 }  // namespace
-
+// ==========================================================================================
+// Publicador:
+// -------------------------------------------------------------
 // Constructor: solo guarda los parametros y la pagina; el servidor arranca en iniciar().
 Publicador::Publicador(const ParamsDashboard &p, const std::string &pagina)
     : p_(p), pagina_(pagina)
 {
 }
-
+// -------------------------------------------------------------
 // Destructor: avisa al hilo que termine (correr_ en false), espera a que salga (join) y
 // recien entonces destruye el servidor, que el hilo usaba. correr_ es std::atomic: una
 // variable que dos hilos pueden leer y escribir a la vez sin corromperse.
@@ -107,7 +116,7 @@ Publicador::~Publicador()
     if (hilo_.joinable()) hilo_.join();
     servidor_destruir(s_);
 }
-
+// -------------------------------------------------------------
 // Valida los parametros, crea el servidor y lanza el hilo que corre bucle(). std::thread
 // recibe la funcion miembro y el objeto ("this") sobre el que la llama.
 bool Publicador::iniciar()
@@ -126,7 +135,7 @@ bool Publicador::iniciar()
     hilo_ = std::thread(&Publicador::bucle, this);
     return true;
 }
-
+// -------------------------------------------------------------
 // "El lazo deja el cuadro y sigue". Lo llama el lazo en cada cuadro: deja imagen y datos en el
 // triple buffer y vuelve al tiro.
 // cv::Mat copia solo una referencia a la imagen, no los pixeles, asi que es barato.
@@ -134,7 +143,7 @@ void Publicador::publicar(const cv::Mat &img, const DatosCuadro &d)
 {
     buf_.escribir(Publicacion{img, d, ++n_publicados_});
 }
-
+// -------------------------------------------------------------
 // "El hilo del dashboard". En cada vuelta: (1) toma lo ultimo del lazo, (2) codifica y publica
 // el video al ritmo maximo permitido, (3) publica los paneles de datos, (4) atiende los sockets
 // y (5) pasa al lazo los pedidos de la pagina (nivel, accion, comando para la ESP32 y recuadro). Si no hubo nada que hacer, duerme lo que falta.
@@ -254,7 +263,7 @@ void Publicador::bucle()
         }
     }
 }
-
+// -------------------------------------------------------------
 // "Los pedidos de la pagina". El lazo pregunta si la pagina pidio otro nivel. exchange(-1) lee
 // el pedido y lo borra en una sola operacion atomica, para no perder ni repetir un pedido entre
 // hilos.
@@ -265,7 +274,7 @@ bool Publicador::nivelPedido(int &nivel)
     nivel = n;
     return true;
 }
-
+// -------------------------------------------------------------
 // "Los pedidos de la pagina". El lazo informa el nivel vigente. Nivel y bloqueo van
 // empaquetados en un solo entero (2 * nivel + bloqueado) para pasarlos juntos en una variable
 // atomica.

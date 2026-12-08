@@ -1,6 +1,7 @@
-// MPC lineal para mantener un blanco centrado en la imagen de una camara montada en una
+// mpc.h: MPC lineal para mantener un blanco centrado en la imagen de una camara montada en una
 // torreta pan-tilt con rotacion pura, sobre el solver que genera acados (codegen/mpc.py).
 
+// Ideas clave:
 // Modelo: estado x = [q; q_dot] (pan, tilt), entrada u = q_ddot, doble integrador exacto con
 // periodo T_s. El blanco no es un estado del MPC: entra como una prediccion externa de su
 // direccion psi = [lambda; mu] vista desde la interseccion de los ejes, con sus derivadas
@@ -52,22 +53,32 @@
 extern "C" {
 #endif
 
+// ==========================================================================================
+// Tamaños y constantes:
+// -------------------------------------------------------------
 #define MPC_HORIZONTE MPC_GEN_N // nodos del horizonte (fijado al generar el solver)
 #define MPC_NXI 6                // estado del blanco: [lambda, mu, lambda_dot, mu_dot, lambda_ddot, mu_ddot]
+// -------------------------------------------------------------
 // El blanco ya no esta ubicado (tr P_psi(t_a) mayor que la FOV al cuadrado): U es un plan de
 // detencion y quien llama deberia pasar a buscarlo.
 #define MPC_SIN_BLANCO (-2)
+// -------------------------------------------------------------
 // Tope de iteraciones de HPIPM que no se pasa nunca, aunque el solver se haya generado con uno
 // mayor. Con SPEED_ABS y condensacion parcial, una secuencia de QPs infactibles dejaba a HPIPM en
 // un bucle sin fin a partir de ~45 iteraciones (banco del 2026-12-02); en operacion normal no se
 // pasa de ~20.
 #define MPC_QP_ITER_TOPE 40
+// -------------------------------------------------------------
 // Planes enviados que se recuerdan para compensar la latencia; la latencia no puede pasar de
 // (MPC_HISTORIA - 2) periodos.
 #define MPC_HISTORIA 12 // a 50 fps: latencia hasta 0,2 s
-
+// ==========================================================================================
+// Tipos:
+// -------------------------------------------------------------
+// Modos del QP de HPIPM:
 typedef enum { MPC_QP_BALANCE = 0, MPC_QP_SPEED, MPC_QP_SPEED_ABS, MPC_QP_ROBUST, MPC_QP_N } MpcQpModo;
-
+// -------------------------------------------------------------
+// Configuración del MPC:
 typedef struct {
     Geometria geo;              // intrinsecos: focales (px) y punto principal = s* (px)
     double Ts;                  // periodo (s); debe ser el del solver generado (MPC_GEN_TS)
@@ -95,10 +106,10 @@ typedef struct {
     double qp_tol;              // tolerancia de HPIPM (estacionariedad, igualdades, desigualdades y
                                 //   complementariedad); <= 0: la del modo
 } MpcConfig;
-
+// -------------------------------------------------------------
 // Valores por defecto (los del informe del proyecto de origen; ver docs/DISENO.md).
 MpcConfig mpc_config_por_defecto(void);
-
+// -------------------------------------------------------------
 // Prediccion del blanco en todo el horizonte, en una sola llamada: escribe xi[i] = xi(t_a + i Ts)
 // para i = 0..n-1 y la covarianza P0 = P(t_a) del primer nodo (6x6, por filas, mismo orden que
 // xi). Solo hace falta la covarianza del nodo 0 (para decidir si el blanco esta ubicado), asi que
@@ -107,12 +118,14 @@ MpcConfig mpc_config_por_defecto(void);
 // (o mayor que la FOV): asi el MPC frena en vez de perseguir un blanco inexistente.
 typedef void (*MpcPredecir)(const void *ctx, double t_a, double Ts, int n, double xi[][MPC_NXI],
                             double P0[MPC_NXI * MPC_NXI]);
-
+// -------------------------------------------------------------
+// Blanco que recibe el MPC: la funcion de prediccion y su contexto.
 typedef struct {
     MpcPredecir predecir;
     const void *ctx; // lo que recibe predecir
 } MpcBlanco;
-
+// -------------------------------------------------------------
+// Estado completo del MPC (solver, ultima solucion e historia de planes):
 typedef struct {
     MpcConfig cfg;
     double sigma_fov2;  // (r_fov/f)^2: escala angular de la FOV, para decidir si el blanco se perdio
@@ -135,19 +148,22 @@ typedef struct {
     // el solver.
     double t_a, psi_h[MPC_HORIZONTE + 1][2];
 } Mpc;
-
+// ==========================================================================================
+// Funciones:
+// -------------------------------------------------------------
 // Crea el solver y calcula P. Devuelve 0 si no se pudo crear o si cfg->Ts no es el del solver generado.
 int mpc_iniciar(Mpc *n, const MpcConfig *cfg);
+// Libera la memoria del solver.
 void mpc_liberar(Mpc *n);
-
+// -------------------------------------------------------------
 // Olvida la solucion anterior (el proximo ciclo se inicializa con la referencia).
 void mpc_reiniciar(Mpc *n);
-
+// -------------------------------------------------------------
 // Resuelve desde x0 = [q; q_dot], el estado medido en el instante t_a. Escribe en U
 // (MPC_HORIZONTE x 2) las aceleraciones del horizonte, que valen desde t_a + cfg.latencia. Devuelve 0 si el QP se resolvio, el estado de acados si fallo (U es
 // entonces el respaldo) o MPC_SIN_BLANCO.
 int mpc_resolver(Mpc *n, const MpcBlanco *blanco, double t_a, const double x0[4], double U[][2]);
-
+// -------------------------------------------------------------
 // Rumbo r_i - s* del blanco predicho en cada etapa del plan (i = 0..N), con q_i = X[i] y las
 // psi_h guardadas. Devuelve N + 1, o 0 si no hay solucion.
 int mpc_horizonte_rumbo(const Mpc *n, double r[][2]);

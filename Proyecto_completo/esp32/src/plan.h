@@ -1,16 +1,10 @@
-// Ejecutor de planes de aceleracion de la ESP32: decide que aceleracion aplicar en cada tick.
-// Es la regla del contrato de pi/3_control/mpc.h (docs/LATENCIA_VARIABLE.md 3.1.4); el MPC la modela al adelantar
-// x0, asi que cualquier cambio aca tiene que hacerse tambien alla.
-//  - Un plan recibido espera hasta su t_inicio. Entre los que ya empezaron, vale el de mayor
-//    t_inicio; los pendientes mas viejos que el vigente ya no se ejecutan nunca.
-//  - Uno que llega tarde entra en el nodo que le toca, k = (ahora - t_inicio) / Ts, no en k = 0.
-//  - Uno con t_inicio no posterior al del vigente se descarta al recibirlo, y tambien uno que
-//    empieza a mas de EJ_FUTURO_MAX (calculado con el reloj de antes de un reinicio de la ESP32:
-//    esperaria segundos y despues bloquearia a los planes nuevos).
-//  - Agotado el vigente (k >= PLAN_N) sin otro: cada eje frena con a_fin hasta v = 0 y queda quieto.
-//  - Antes del primer plan: u = 0.
-// C portable, sin memoria dinamica: lo compilan la ESP32 y las pruebas del PC. Tiempos en us del
-// reloj de la ESP32 (esp_timer_get_time).
+// plan.h: básicamente es un buffer de planes con timestamps, que mantiene 
+// sincronizados al mpc con la acción de la ESP32. 
+
+// Ideas clave: Un plan es un horizonte completo del MPC (N nodos, Ts entre nodos).
+// Cada plan tiene un t_inicio (us que sale del clock de la ESP32) y un id (para que el MPC sepa cual es el vigente).
+// Ej: plan #1: t_inicio = 1000000, Ts = 20000, N = 10, U[0] = {1, 2}, U[1] = {3, 4}, ... U[9] = {5, 6}
+
 #ifndef PLAN_H
 #define PLAN_H
 
@@ -18,45 +12,44 @@
 
 #ifdef __cplusplus
 extern "C" {
+
 #endif
 
 // --------------------------------------------------------------
-// Tamaños y topes:
-#define PLAN_N 10          // nodos del plan: debe ser MPC_HORIZONTE
-#define PLAN_PENDIENTES 16 // planes en espera: con L = 0,2 s y 50 fps hay hasta 10 en camino
-#define EJ_FUTURO_MAX 500000 // us: un plan valido empieza a lo mas L (<= 0,2 s) despues de llegar
+// Tamaños y límites:
+#define HORIZONTE_MPC 10 
+#define TAMANO_BUFFER 16
+#define MAX_FUTURO_US 400000 // un plan válido empieza a lo más 0.4 s (2 horizontes) después de llegar
 // --------------------------------------------------------------
-// Un plan del MPC (lo que viaja en la trama PROTO_PLAN):
+// Estructura de un plan del MPC:
 typedef struct {
-    uint16_t id;           // numero del plan (la ESP32 lo devuelve en el estado)
-    int64_t t_inicio;      // us, reloj de la ESP32: cuando empieza a valer
-    float U[PLAN_N][2];    // aceleraciones (rad/s^2) en [t_inicio + k Ts, t_inicio + (k+1) Ts); [k][0] pan, [k][1] tilt
+    uint16_t id;
+    int64_t t_inicio;
+    float U[HORIZONTE_MPC][2];
 } Plan;
 // --------------------------------------------------------------
-// Estado del ejecutor (sin memoria dinamica):
+// Estructura del ejecutor (quien recibe los planes y los ejecuta):
 typedef struct {
-    int64_t Ts;            // us entre nodos (periodo del lazo de la Raspberry)
-    double a_fin;          // frenado de fin de plan (rad/s^2): el cfg.frenado * u_max del MPC
-    Plan pendientes[PLAN_PENDIENTES]; // recibidos que todavia no empezaron
-    int n;                 // cuantos pendientes hay
-    Plan vigente;          // el que se esta ejecutando
-    int hay_vigente;       // 0 hasta que empieza el primer plan
+    int64_t Ts; 
+    double aceleracion_final;
+    Plan pendientes[TAMANO_BUFFER];
+    int n_pendientes;
+    Plan plan_actual;
+    int hay_plan_actual; // flag: 0 hasta que empieza el primer plan
 } Ejecutor;
-// --------------------------------------------------------------
-// Banderas que devuelve ej_aceleracion (y que viajan en el estado).
-#define EJ_SIN_PLAN 0x01   // todavia no empezo ningun plan
-#define EJ_FRENANDO 0x02   // el vigente se agoto: frenado de fin de plan
-// ==========================================================================================
-// Funciones:
-// Deja el ejecutor vacio: Ts_us = separacion de los nodos (us), a_fin = frenado de fin de plan.
-void ej_iniciar(Ejecutor *e, int64_t Ts_us, double a_fin);
+// Flags que devuelve el ejecutor:
+#define FLAG_SIN_PLAN 0x01 // todavía no hay ningún plan en ejecución
+#define FLAG_FRENANDO 0X02 // el plan actual se acabó: empieza el frenado
+//========================================================================
+// Funciones del ejecutor:
+// Inicializa el ejecutor, dejándolo vacío, sin planes (hasta el primero, u = 0):
+void ejecutor_iniciar(Ejecutor *e, int64_t Ts_us, double aceleracion_final);
 
-// Un plan que llego por la UART en ahora (us). Devuelve 0 si se descarta.
-int ej_recibir(Ejecutor *e, const Plan *p, int64_t ahora);
+// Recibe un plan que llegó por UART en el instante "ahora" (us). Devuelve 0 si se descarta.
+int ejecutor_recibir(Ejecutor *e, const Plan *p, int64_t ahora);
 
-// Aceleracion u para el tick en ahora (us), con dt (s) y la velocidad comandada qd de cada eje.
-// Devuelve las banderas EJ_*.
-int ej_aceleracion(Ejecutor *e, int64_t ahora, const double qd[2], double dt, double u[2]);
+// Devuelve la aceleración u para el tick en "ahora" (us), con dt (s) y la velocidad comandada qd de cada eje.
+int ejecutor_aceleracion(Ejecutor *e, int64_t ahora, const double qd[2], double dt, double u[2]);
 
 #ifdef __cplusplus
 }

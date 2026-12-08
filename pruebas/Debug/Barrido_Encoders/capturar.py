@@ -63,7 +63,7 @@ def capturar(puerto, cmd):
                 elif linea.startswith("P,"):
                     c = linea.split(",")
                     print(f"   punto eje={c[1]} idx={c[2]} sentido={c[3]} media={c[7]} desv={c[8]} "
-                          f"rango={int(c[10]) - int(c[9])} agc={c[12]}")
+                          f"rango={float(c[10]) - float(c[9]):.2f} agc={c[12]}")
                 elif linea.startswith(("#", "ABORT", "REF", "INICIO")):
                     print("  ", linea)
                 elif linea.startswith("FIN,"):

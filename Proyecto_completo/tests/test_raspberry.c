@@ -25,7 +25,7 @@ static double azar(void) // uniforme en [0, 1)
 // Mensajes en viaje (en un sentido): llegan cuando la hora de la Raspberry alcanza t_llega.
 typedef struct {
     int64_t t_llega[64];
-    uint8_t b[64][PROTO_MAX];
+    uint8_t b[64][PROTOCOLO_LARGO_MAX];
     int n[64], cuantos;
 } Cable;
 
@@ -84,18 +84,19 @@ static Resultado correr(double latencia, double dur, double reinicio, double t_d
     MpcConfig cm = torreta_config_mpc(); // limites reales de la torreta
     cm.latencia = latencia;
     const ConfigEKF ce = ekf_config_por_defecto();
-    CHECK(torreta_iniciar(&rpi, &cm, &ce));
+    const ConfigSeguimiento cs = seguimiento_config_por_defecto();
+    CHECK(torreta_iniciar(&rpi, &cm, &ce, &cs));
 
     int64_t desfase = 3700437; // reloj ESP32 = reloj Raspberry + desfase (us)
     Ejecutor ej;
     Lector lector_esp;
-    ej_iniciar(&ej, 20000, cm.frenado * cm.u_max);
-    proto_iniciar(&lector_esp);
+    ejecutor_iniciar(&ej, 20000, cm.frenado * cm.u_max);
+    protocolo_iniciar(&lector_esp);
     double x[4] = {0, 0, 0, 0}; // torreta: q, qd (la referencia y la real coinciden)
     double q_min_vista[2] = {INFINITY, INFINITY}, q_max_vista[2] = {-INFINITY, -INFINITY};
     double e2 = 0.0;
     int ne = 0, reiniciada = 0;
-    uint8_t buf[64 * PROTO_MAX], trama[PROTO_MAX];
+    uint8_t buf[64 * PROTOCOLO_LARGO_MAX], trama[PROTOCOLO_LARGO_MAX];
     const int64_t fin = (int64_t)(dur * 1e6);
 
     for (int64_t T = 0; T < fin; T += 1000) {
@@ -106,8 +107,8 @@ static Resultado correr(double latencia, double dur, double reinicio, double t_d
         if (reinicio > 0.0 && !reiniciada && t >= reinicio) { // la ESP32 se reinicia
             reiniciada = 1;
             desfase = -T + 123000;
-            ej_iniciar(&ej, 20000, cm.frenado * cm.u_max);
-            proto_iniciar(&lector_esp);
+            ejecutor_iniciar(&ej, 20000, cm.frenado * cm.u_max);
+            protocolo_iniciar(&lector_esp);
             x[2] = x[3] = 0.0;
         }
 
@@ -115,18 +116,18 @@ static Resultado correr(double latencia, double dur, double reinicio, double t_d
         const int64_t te = T + desfase;
         int n = cable_sacar(&a_esp, T, buf);
         for (int i = 0; i < n; ++i)
-            if (proto_leer(&lector_esp, buf[i]) == PROTO_PLAN) {
+            if (protocolo_leer(&lector_esp, buf[i]) == PROTOCOLO_PLAN) {
                 Plan p;
-                proto_plan_de(&lector_esp, cm.u_max, &p);
+                protocolo_decodificar_plan(&lector_esp, cm.u_max, &p);
                 res.tardios += p.t_inicio < te;
-                ej_recibir(&ej, &p, te);
+                ejecutor_recibir(&ej, &p, te);
             }
         double u[2];
-        const int banderas = ej_aceleracion(&ej, te, x + 2, 1e-3, u);
+        const int banderas = ejecutor_aceleracion(&ej, te, x + 2, 1e-3, u);
         if (T % 10000 == 0) { // estado cada 10 ms
-            Estado e = {te, ej.hay_vigente ? ej.vigente.id : 0, (uint8_t)banderas,
+            Estado e = {te, ej.hay_plan_actual ? ej.plan_actual.id : 0, (uint8_t)banderas,
                         {(float)x[0], (float)x[1]}, {(float)x[2], (float)x[3]}, {(float)x[0], (float)x[1]}};
-            const int m = proto_estado_codificar(&e, trama);
+            const int m = protocolo_codificar_estado(&e, trama);
             cable_poner(&a_rpi, T + 500 + (int64_t)(1500 * azar()), trama, m);
         }
 
@@ -207,11 +208,12 @@ static void latencia_en_ms_enteros(void)
 {
     MpcConfig cm = torreta_config_mpc();
     const ConfigEKF ce = ekf_config_por_defecto();
+    const ConfigSeguimiento cs = seguimiento_config_por_defecto();
     cm.latencia = 0.0205;
-    CHECK(torreta_iniciar(&rpi, &cm, &ce) == 0);
+    CHECK(torreta_iniciar(&rpi, &cm, &ce, &cs) == 0);
     torreta_liberar(&rpi);
     cm.latencia = 0.021;
-    CHECK(torreta_iniciar(&rpi, &cm, &ce) == 1);
+    CHECK(torreta_iniciar(&rpi, &cm, &ce, &cs) == 1);
     CHECK(rpi.latencia_us == 21000);
     torreta_liberar(&rpi);
 }

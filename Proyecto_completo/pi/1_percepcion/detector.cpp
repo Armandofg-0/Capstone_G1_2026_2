@@ -1,4 +1,7 @@
-// Detector del puntero láser: ver el resumen de los pasos en detector.h.
+// detector.cpp: detector del puntero láser.
+
+// Ideas clave: el resumen de los pasos 1 a 5 está en detector.h. Este archivo sigue ese orden:
+// interfaz (procesar llama a cada paso), pasos 1 y 2, pasos 3 y 4, paso 5 y lectura de parámetros.
 #include "detector.h"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
@@ -11,14 +14,18 @@ using std::max;
 using std::min;
 
 namespace {
-
+// ==========================================================================================
+// Constantes:
+// -------------------------------------------------------------
 const int BRILLO_SATURADO = 250;   // desde aquí un píxel cuenta como saturado
 const float NIVEL_ROJO_EXTRA = 3;  // con 3 veces el halo mínimo se llevan todos los puntos extra
-
-// Autoajuste de la cámara
+// -------------------------------------------------------------
+// Autoajuste de la cámara:
 const double FACTOR_MAX_PASO = 4;  // un cambio nunca multiplica ni divide la exposición por más
 const double BANDA_CAMARA = 1.5;   // zona muerta: cambios menores no reinician la cámara
-
+// ==========================================================================================
+// Funciones auxiliares:
+// -------------------------------------------------------------
 // Percentil p (0 a 1) de un histograma de 256 niveles, contando solo los niveles 0..hasta-1
 float percentil(const Mat &hist, int hasta, double p)
 {
@@ -32,7 +39,8 @@ float percentil(const Mat &hist, int hasta, double p)
     }
     return (float)(hasta - 1);
 }
-
+// -------------------------------------------------------------
+// Histograma de 256 niveles de img (solo donde la máscara no es 0, si se da)
 Mat histograma(const Mat &img, const Mat &mascara = Mat())
 {
     const int niveles = 256;
@@ -42,7 +50,7 @@ Mat histograma(const Mat &img, const Mat &mascara = Mat())
     calcHist(&img, 1, 0, mascara, hist, 1, &niveles, rangos);
     return hist;
 }
-
+// -------------------------------------------------------------
 // Máximo de img en un cuadrado de lado 2*r+1 centrado en (x, y), recortado a la imagen
 double maximoCerca(const Mat &img, float x, float y, int r)
 {
@@ -51,7 +59,7 @@ double maximoCerca(const Mat &img, float x, float y, int r)
     if (zona.area() > 0) minMaxLoc(img(zona), nullptr, &maximo);
     return maximo;
 }
-
+// -------------------------------------------------------------
 // Lado (impar) del entorno del contraste local
 int ladoVentana()
 {
@@ -60,9 +68,10 @@ int ladoVentana()
 
 } // namespace
 
-//==================================================================================================
-// Interfaz
-//==================================================================================================
+// ==========================================================================================
+// Interfaz:
+// -------------------------------------------------------------
+// Guarda los datos de la cámara (fps y exposición inicial) para el autoajuste
 void DetectorLaser::iniciarCamara(double fps, Exposicion inicial)
 {
     hayCamara_ = true;
@@ -70,7 +79,8 @@ void DetectorLaser::iniciarCamara(double fps, Exposicion inicial)
     exposicion_ = inicial;
     exposicionBase_ = inicial;
 }
-
+// -------------------------------------------------------------
+// Guarda la puerta del EKF (centro e inversa de S) para el próximo cuadro, si no es demasiado grande
 void DetectorLaser::fijarPuerta(const double s[2], const double S[4], double chi2)
 {
     hayPuerta_ = false;
@@ -89,7 +99,8 @@ void DetectorLaser::fijarPuerta(const double s[2], const double S[4], double chi
     puertaChi2_ = chi2;
     hayPuerta_ = true;
 }
-
+// -------------------------------------------------------------
+// Un cuadro completo: llama a los pasos 1 a 5 en orden y devuelve el ganador
 Candidato DetectorLaser::procesar(const Mat &bgr)
 {
     candidatos_.clear();
@@ -112,7 +123,8 @@ Candidato DetectorLaser::procesar(const Mat &bgr)
     autoajusteActivo_ = gParametros.autoajuste != 0;
     return ganador_;
 }
-
+// -------------------------------------------------------------
+// Entrega el cambio de exposición pendiente, si hay uno
 bool DetectorLaser::exposicionPedida(Exposicion &e)
 {
     if (!cambioPendiente_) return false;
@@ -120,7 +132,8 @@ bool DetectorLaser::exposicionPedida(Exposicion &e)
     e = exposicion_;
     return true;
 }
-
+// -------------------------------------------------------------
+// Dibuja candidatos, parejas y ganador sobre img (para el dashboard)
 void DetectorLaser::dibujar(Mat &img) const
 {
     for (const Candidato &c : candidatos_) {
@@ -135,9 +148,10 @@ void DetectorLaser::dibujar(Mat &img) const
     // El dashboard ya dibuja la elipse de la puerta del EKF: aquí no se repite.
 }
 
-//==================================================================================================
-// Pasos 1 y 2: contraste local y manchas
-//==================================================================================================
+// ==========================================================================================
+// Pasos 1 y 2 (contraste local y manchas):
+// -------------------------------------------------------------
+// Paso 1: brillo, contraste local (top-hat), entorno de lámparas y máscara sobre el umbral
 void DetectorLaser::segmentar(const Mat &bgr)
 {
     std::vector<Mat> canales;
@@ -162,7 +176,7 @@ void DetectorLaser::segmentar(const Mat &bgr)
         for (int i = 0; i < gParametros.dilatacionIteraciones; i++) dilate(unida_, unida_, k);
     }
 }
-
+// -------------------------------------------------------------
 // Una ficha por mancha de unida_, medida sobre mascara_ (sin la dilatación)
 void DetectorLaser::buscarCandidatos()
 {
@@ -193,7 +207,7 @@ void DetectorLaser::buscarCandidatos()
         candidatos_.push_back(c);
     }
 }
-
+// -------------------------------------------------------------
 // Esquinas y bordes de lámparas: cerca tienen algo grande casi tan claro como la mancha. Cerca del
 // láser lo grande es la pared, mucho más oscura que el punto.
 bool DetectorLaser::pegadoALampara(const Rect &caja, float x, float y) const
@@ -205,9 +219,10 @@ bool DetectorLaser::pegadoALampara(const Rect &caja, float x, float y) const
     return fondoCerca * 100 > pico * gParametros.contrasteFondoMaxPct;
 }
 
-//==================================================================================================
-// Pasos 3 y 4: puntaje y ganador
-//==================================================================================================
+// ==========================================================================================
+// Pasos 3 y 4 (puntaje y ganador):
+// -------------------------------------------------------------
+// Paso 3: puntaje de cada candidato por halo rojo, tamaño y redondez
 void DetectorLaser::puntuar(const Mat &bgr)
 {
     const Parametros &p = gParametros;
@@ -234,7 +249,7 @@ void DetectorLaser::puntuar(const Mat &bgr)
         c.puntaje += p.puntajeRedondez * min(c.area / c.areaCirculoMin, 1.0f);
     }
 }
-
+// -------------------------------------------------------------
 // Dos candidatos a distancia de punto y reflejo forman pareja
 void DetectorLaser::armarParejas()
 {
@@ -250,7 +265,7 @@ void DetectorLaser::armarParejas()
         }
     }
 }
-
+// -------------------------------------------------------------
 // Marca los candidatos cuya distancia de Mahalanobis a la predicción del EKF cabe en la puerta
 void DetectorLaser::marcarPuerta()
 {
@@ -261,7 +276,7 @@ void DetectorLaser::marcarPuerta()
         c.enPuerta = d2 <= puertaChi2_;
     }
 }
-
+// -------------------------------------------------------------
 // Con puerta, primero se busca dentro de ella con los mínimos rebajados: el EKF dice que el láser
 // está ahí, así que alcanza con menos evidencia (por ejemplo, un punto corrido por el movimiento)
 // y los distractores de fuera no compiten. Si dentro no hay nada, la regla normal en toda la
@@ -275,7 +290,7 @@ void DetectorLaser::elegirGanador()
     candidatos_[elegido].esLaser = true;
     ganador_ = candidatos_[elegido];
 }
-
+// -------------------------------------------------------------
 // El mejor solitario contra la mejor pareja (de la pareja gana su miembro con más puntaje: el punto,
 // no su reflejo). En empate gana la pareja. soloPuerta: solo candidatos dentro de la puerta (de
 // una pareja cuenta el miembro que sería el ganador). rebaja: cuánto bajan los mínimos.
@@ -308,15 +323,16 @@ int DetectorLaser::mejorCandidato(bool soloPuerta, float rebaja) const
     return mejorPareja;
 }
 
-//==================================================================================================
-// Paso 5: autoajuste
+// ==========================================================================================
+// Paso 5: autoajuste:
 //   Umbral (cada cuadro): buscando, justo sobre el fondo del contraste; siguiendo, a mitad de camino
 //   entre el fondo y el láser.
 //   Cámara (solo si la escena se sale de rango): buscando, lleva el fondo a autoFondoObjetivo;
 //   siguiendo, corrige si el láser se satura o queda tenue, o si el fondo sube de autoFondoMax.
 //   rpicam-vid no acepta cambios en marcha y reiniciarlo cuesta cuadros: se pide un cambio solo
 //   tras autoCuadrosConfirmar cuadros fuera de rango y no más de uno cada autoSegundosEntreCambios.
-//==================================================================================================
+// -------------------------------------------------------------
+// Paso 5: mide la escena, actualiza los promedios y ajusta umbral y cámara
 void DetectorLaser::autoajustar()
 {
     // Medida de la escena. Las lámparas no mueven el percentil 90 del brillo (cubren menos del 10 %)
@@ -359,7 +375,8 @@ void DetectorLaser::autoajustar()
     ajustarUmbral(siguiendo);
     if (hayCamara_ && !cambioPendiente_) ajustarCamara(siguiendo);
 }
-
+// -------------------------------------------------------------
+// Mueve el umbral de a poco hacia el objetivo (buscando o siguiendo el láser)
 void DetectorLaser::ajustarUmbral(bool siguiendo)
 {
     float objetivo = (siguiendo && picoContraste_ > 0) ? (fondoContraste_ + picoContraste_) / 2
@@ -371,7 +388,8 @@ void DetectorLaser::ajustarUmbral(bool siguiendo)
     // Demasiadas manchas descartan el cuadro entero: se sube rápido
     if (manchas_ >= gParametros.candMaxObjetos) umbral_ = min(umbral_ + 10, (float)(BRILLO_SATURADO - 1));
 }
-
+// -------------------------------------------------------------
+// Decide si la escena se salió de rango y, tras confirmarlo, pide otra exposición
 void DetectorLaser::ajustarCamara(bool siguiendo)
 {
     const Parametros &p = gParametros;
@@ -414,7 +432,7 @@ void DetectorLaser::ajustarCamara(bool siguiendo)
     if (cuadrosPidiendoCambio_ >= p.autoCuadrosConfirmar && cuadrosDesdeCambio_ >= fps_ * p.autoSegundosEntreCambios)
         pedirExposicion(nueva, motivo);
 }
-
+// -------------------------------------------------------------
 // Reparte la exposición (shutter x ganancia): se prefiere el shutter base y la ganancia hace el
 // resto; el shutter se acorta solo si ni con ganancia 1 alcanza y se alarga solo con la ganancia al
 // máximo (en múltiplos del base, sin franjas).
@@ -447,7 +465,7 @@ void DetectorLaser::pedirExposicion(double exposicion, const char *motivo)
     cuadrosPidiendoCambio_ = 0;
     cuadrosDesdeCambio_ = 0;
 }
-
+// -------------------------------------------------------------
 // Sin autoajuste: umbral fijo y, si el autoajuste había movido la cámara, se vuelve a la base
 void DetectorLaser::fijarValoresBase()
 {
@@ -464,16 +482,17 @@ void DetectorLaser::fijarValoresBase()
         cuadrosDesdeCambio_ = 0;
     }
 }
-
+// -------------------------------------------------------------
 // Shutter más largo que cabe en un cuadro (con 5 % de margen) y en autoShutterMax
 int DetectorLaser::shutterMaximo() const
 {
     return min(gParametros.autoShutterMax, (int)(0.95e6 / max(1.0, fps_)));
 }
 
-//==================================================================================================
-// Parámetros: archivo de texto con el nombre en una línea y el valor entero en la siguiente
-//==================================================================================================
+// ==========================================================================================
+// Parámetros (archivo de texto con el nombre en una línea y el valor entero en la siguiente):
+// -------------------------------------------------------------
+// Tabla nombre -> campo de todos los parámetros (la usan leer y escribir)
 static std::vector<std::pair<const char *, int *>> tabla(Parametros &p)
 {
     return {
@@ -517,7 +536,8 @@ static std::vector<std::pair<const char *, int *>> tabla(Parametros &p)
         {"autoSegundosEntreCambios", &p.autoSegundosEntreCambios},
     };
 }
-
+// -------------------------------------------------------------
+// Lee el archivo; los parámetros que no aparecen quedan como están
 void Parametros::leerArchivo(const std::string &ruta)
 {
     std::ifstream archivo(ruta);
@@ -530,7 +550,8 @@ void Parametros::leerArchivo(const std::string &ruta)
         }
     }
 }
-
+// -------------------------------------------------------------
+// Escribe todos los parámetros con su valor actual
 void Parametros::escribirArchivo(const std::string &ruta) const
 {
     std::ofstream archivo(ruta);

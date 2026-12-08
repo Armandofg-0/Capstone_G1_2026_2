@@ -1,7 +1,7 @@
-# Geometria de la camara y la torreta: se deriva con sympy, se verifica contra el informe
+# geometria.py: geometria de la camara y la torreta: se deriva con sympy, se verifica contra el informe
 # (seccion "Modelo propuesto") y se exporta a C en geometria_gen.c, en esta misma carpeta (pi/3_control/codegen).
-#
-# La camara esta montada sobre la interseccion de los ejes de pan y tilt (p0), asi que el centro
+
+# Ideas clave: la camara esta montada sobre la interseccion de los ejes de pan y tilt (p0), asi que el centro
 # optico coincide con p0 y el giro es una rotacion pura: la distancia al blanco no entra en la
 # proyeccion y el mapa de mirada es la identidad, q* = g(psi) = psi.
 # Uso: python -I codegen/geometria.py
@@ -9,12 +9,15 @@ import os
 import random
 import sympy as sp  # matematica simbolica
 
+# ==========================================================================================
+# Derivacion simbolica:
+# -------------------------------------------------------------
 # Variables: angulos de la torreta (tp, tt) y rumbo del blanco (lam, mu).
 tp, tt, lam, mu = sp.symbols("theta_p theta_t lambda_ mu", real=True)
 # Parametros: intrinsecos (fu, fv, cu, cv).
 fu, fv, cu, cv = sp.symbols("fu fv cu cv", real=True)
 
-
+# -------------------------------------------------------------
 # Rotacion en torno al eje x.
 def Rx(a):
     return sp.Matrix([[1, 0, 0], [0, sp.cos(a), -sp.sin(a)], [0, sp.sin(a), sp.cos(a)]])
@@ -31,7 +34,7 @@ u = sp.Matrix([sp.cos(mu) * sp.cos(lam), sp.cos(mu) * sp.sin(lam), sp.sin(mu)]) 
 a = sp.simplify(R.T * u)  # la misma direccion en el marco camara
 ax, ay, az = a
 delta = lam - tp
-
+# -------------------------------------------------------------
 # Verificacion: a debe coincidir con la ecuacion del informe.
 a_informe = sp.Matrix([
     -sp.cos(mu) * sp.sin(delta),
@@ -39,7 +42,7 @@ a_informe = sp.Matrix([
     sp.sin(tt) * sp.sin(mu) + sp.cos(tt) * sp.cos(mu) * sp.cos(delta),
 ])
 assert sp.simplify(sp.expand_trig(a - a_informe)) == sp.zeros(3, 1), "a no coincide con el informe"
-
+# -------------------------------------------------------------
 # Proyeccion del blanco en la imagen, h(q, psi), y sus jacobianos.
 h = sp.Matrix([cu + fu * ax / az, cv + fv * ay / az])
 q = sp.Matrix([tp, tt])
@@ -47,7 +50,7 @@ psi = sp.Matrix([lam, mu])
 Hq = h.jacobian(q)
 Hpsi = h.jacobian(psi)
 assert sp.simplify(Hq[:, 0] + Hpsi[:, 0]) == sp.zeros(2, 1), "dh/dtp debe ser -dh/dlam"
-
+# -------------------------------------------------------------
 # Verificacion: Hq debe ser la L_eff(s, tt) de rotacion pura del modelo anterior.
 x = ax / az
 y = ay / az
@@ -69,14 +72,14 @@ for _ in range(200):
     v = (random.uniform(-2, 2), random.uniform(-1, 1), 0, random.uniform(-0.8, 0.8), 500.0, 480.0)
     v = (v[0], v[1], v[0] + random.uniform(-0.4, 0.4)) + v[3:]
     assert max(abs(float(e)) for e in planos(dif(*v))) < 1e-6, "Hq no coincide con L_eff"
-
+# -------------------------------------------------------------
 # Mapa de mirada: con rotacion pura, la torreta centra al blanco apuntando en su direccion.
 h_en_g = sp.lambdify((lam, mu, fu, fv, cu, cv), h.subs({tp: lam, tt: mu}))
 for _ in range(200):
     v = (random.uniform(-3, 3), random.uniform(-1.2, 1.2), 500.0, 480.0, 320.0, 240.0)
     s = planos(h_en_g(*v))
     assert abs(float(s[0]) - 320.0) < 1e-8 and abs(float(s[1]) - 240.0) < 1e-8, "h(psi, psi) no es s*"
-
+# -------------------------------------------------------------
 # Rumbo del MPC: h sin dividir por az. Vale s* donde h = s*, es acotado lejos del centro
 # (sin la singularidad de az = 0) y su componente horizontal no depende del tilt.
 rb = sp.Matrix([cu + fu * ax, cv + fv * ay])
@@ -93,12 +96,15 @@ for _ in range(200):
     assert max(abs(float(e)) for e in planos(d1) + planos(d2)) < 1e-8, "dr no es az*dh en la mirada"
 
 
-# --- exportacion a C ---
+# ==========================================================================================
+# Exportacion a C:
+# -------------------------------------------------------------
 # Nombre en C de cada simbolo.
 NOMBRES = {tp: "q[0]", tt: "q[1]", lam: "psi[0]", mu: "psi[1]",
            fu: "g->fu", fv: "g->fv", cu: "g->cu", cv: "g->cv"}
 
 
+# -------------------------------------------------------------
 def cuerpo(salidas):
     # Cuerpo de una funcion C, con subexpresiones comunes. salidas: lista de (lhs, expr).
     reps, red = sp.cse([e for _, e in salidas], symbols=sp.numbered_symbols("t"))
@@ -111,11 +117,13 @@ def cuerpo(salidas):
     return "\n".join(lineas)
 
 
+# -------------------------------------------------------------
 def matriz(nombre, M):
     # Asignaciones nombre[i] = M[fila, columna], por filas.
     return [(f"{nombre}[{i * M.cols + j}]", M[i, j]) for i in range(M.rows) for j in range(M.cols)]
 
 
+# -------------------------------------------------------------
 # Firma de cada funcion C y lo que calcula (None: caso especial en generar).
 FUNCIONES = [
     ("void geo_h(const Geometria *g, const double q[2], const double psi[2], double s[2])",
@@ -130,6 +138,7 @@ FUNCIONES = [
 ]
 
 
+# -------------------------------------------------------------
 def generar():
     # Texto completo de geometria_gen.c.
     partes = ["// GENERADO por codegen/geometria.py (sympy). No editar a mano: cambiar el script\n"
@@ -145,6 +154,9 @@ def generar():
     return "\n".join(partes) + "\n"
 
 
+# ==========================================================================================
+# Main:
+# Escribe geometria_gen.c junto a este script.
 if __name__ == "__main__":
     ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "geometria_gen.c")
     with open(ruta, "w", encoding="utf-8", newline="\n") as f:

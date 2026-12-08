@@ -1,10 +1,14 @@
-// En palabras simples: el EKF (filtro de Kalman extendido) es el "estimador" del blanco. Con
+// ekf.c: EKF en la pieza (ver ekf.h).
+
+// Ideas clave (en palabras simples): el EKF (filtro de Kalman extendido) es el "estimador" del blanco. Con
 // cada detección de la cámara corrige su idea de hacia dónde está el blanco y cómo se mueve, y
 // entre detecciones la extrapola con un modelo de movimiento (Singer). También sabe cuánto
 // confía en su estimación (la matriz P) y rechaza detecciones que no calzan (la "puerta"). La
 // dirección se guarda vista desde la base de la torreta, así que no cambia cuando la torreta
 // gira; el giro solo entra al comparar con la imagen.
-// EKF en la pieza (ver ekf.h).
+//
+// Orden del archivo: álgebra auxiliar, configuración e inicio, predicción, arranque de dos puntos,
+// rechazos y adaptación de phi_k, y corrección (ekf_corregir, el punto de entrada principal).
 #include "ekf.h"
 
 #include <math.h>
@@ -15,6 +19,9 @@
 #define N EKF_N
 #define IDX(r, c) ((r) * N + (c)) // elemento (fila r, columna c) de una matriz N x N por filas
 
+// ==========================================================================================
+// Funciones auxiliares (álgebra):
+// -------------------------------------------------------------
 // Producto C = A B con A (n x m) y B (m x p), matrices planas por filas.
 static void mult(const double *A, const double *B, double *C, int n, int m, int p)
 {
@@ -26,7 +33,7 @@ static void mult(const double *A, const double *B, double *C, int n, int m, int 
             C[i * p + j] = s;
         }
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Inversa de una simétrica definida positiva de 2x2.
 // Devuelve 1 si se pudo invertir, 0 si es singular (o no es definida positiva).
 static int invertir(const double S[4], double Si[4])
@@ -40,7 +47,7 @@ static int invertir(const double S[4], double Si[4])
     Si[3] = S[0] / det;
     return 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Fuerza que P sea simétrica (promedia P con su transpuesta): los redondeos de la aritmética la
 // van desarmando de a poco y una P no simétrica puede volver inestable al filtro.
 static void simetrizar(double *P)
@@ -49,7 +56,7 @@ static void simetrizar(double *P)
         for (int j = i + 1; j < N; ++j) // solo el triángulo superior; el inferior se copia
             P[IDX(i, j)] = P[IDX(j, i)] = 0.5 * (P[IDX(i, j)] + P[IDX(j, i)]);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Predicción de Kalman para un intervalo dt: x = F x y P = F P F^T + Q, con F y Q de Singer (6x6).
 // Q se multiplica por phi_k: con phi_k > 1 el filtro admite maniobras más bruscas.
 static void propagar(const EKFPieza *f, double dt, double xi[N], double P[N * N])
@@ -79,7 +86,9 @@ static void propagar(const EKFPieza *f, double dt, double xi[N], double P[N * N]
     for (int i = 0; i < N * N; ++i)
         P[i] += Q[i]; // + Q
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Configuración e inicio:
+// -------------------------------------------------------------
 // Configuración por defecto para 50 fps (banco de estrés del 2026-12-02: lazo EKF + MPC con
 // blancos quietos, a velocidad constante, con maniobras de 1 a 12 rad/s^2, giros bruscos,
 // saltos, oclusiones, detecciones perdidas y falsas; ver docs/DISENO.md, "Calibración del EKF a 50 fps").
@@ -110,7 +119,7 @@ ConfigEKF ekf_config_por_defecto(void)
     c.reiniciar_tras_fallos = 3;
     return c;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Deja el filtro listo pero sin inicializar: arranca con las dos primeras detecciones.
 void ekf_iniciar(EKFPieza *f, const ConfigEKF *cfg, const Geometria *geo)
 {
@@ -124,7 +133,7 @@ void ekf_iniciar(EKFPieza *f, const ConfigEKF *cfg, const Geometria *geo)
     f->geo = *geo;
     f->phi_k = 1.0; // Q nominal de Singer
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Olvida el blanco (informe, "Sin detección"). La configuración se conserva.
 void ekf_reiniciar(EKFPieza *f)
 {
@@ -134,7 +143,9 @@ void ekf_reiniciar(EKFPieza *f)
     f->phi_k = 1.0; // vuelve a la Q nominal
     f->hist_n = f->hist_pos = 0; // vacía la ventana del NIS
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Predicción:
+// -------------------------------------------------------------
 // Avanza el estado y su covarianza hasta el instante t con el modelo de Singer. Nunca retrocede:
 // si t es anterior al estado, no hace nada.
 void ekf_predecir(EKFPieza *f, double t)
@@ -144,7 +155,7 @@ void ekf_predecir(EKFPieza *f, double t)
     if (t > f->t || !f->inicializado) // sin inicializar solo se lleva la cuenta del tiempo
         f->t = t;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Estado predicho en t sin modificar el filtro (trabaja sobre copias de xi y P). Es lo que usa
 // el controlador para predecir el blanco en cada nodo del horizonte.
 void ekf_prediccion(const EKFPieza *f, double t, double xi[N], double P[N * N])
@@ -154,7 +165,7 @@ void ekf_prediccion(const EKFPieza *f, double t, double xi[N], double P[N * N])
     if (f->inicializado && t > f->t)
         propagar(f, t - f->t, xi, P);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Avanza solo el estado: x = (F1 (x) I2) x, con F1 la transición de un eje (3x3). Sin covarianza.
 static void avanzar_estado(const double F1[9], double x[N])
 {
@@ -164,7 +175,7 @@ static void avanzar_estado(const double F1[9], double x[N])
             y[2 * a + j] = F1[3 * a] * x[j] + F1[3 * a + 1] * x[2 + j] + F1[3 * a + 2] * x[4 + j];
     memcpy(x, y, sizeof(y));
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Predicción del horizonte para el MPC (firma de MpcPredecir). El nodo 0 se predice con su
 // covarianza; los siguientes, solo el estado, con un paso fijo F(Ts) que se calcula una vez (la
 // transición de Singer es exacta: F(a + b) = F(b) F(a), así que avanzar de a Ts da lo mismo que
@@ -202,7 +213,7 @@ void ekf_predecir_blanco(const void *ctx, double t0, double Ts, int n, double xi
         }
     }
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Proyecta la predicción del EKF a la imagen: píxel esperado s y su covarianza S (incluida la
 // incertidumbre sigma de la detección). La percepción la usa para buscar el blanco solo en la
 // zona probable (la "pista").
@@ -233,7 +244,9 @@ int ekf_puerta_imagen(const EKFPieza *f, const Geometria *g, const double q[2], 
     S[3] += sigma * sigma;
     return 1;
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Arranque de dos puntos:
+// -------------------------------------------------------------
 // Covarianza de psi que implica una sola medición (para el arranque): el error del píxel
 // (R, con el término de pose) se lleva a ángulos con la inversa del jacobiano,
 // P_psi = H_psi^-1 R H_psi^-T.
@@ -259,7 +272,7 @@ static void var_psi(const EKFPieza *f, const MedicionEKF *m, const double psi[2]
     Hit[3] = Hi[3];
     mult(T, Hit, Ppsi, 2, 2, 2); // P_psi = T H_psi^-T
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Arranque de dos puntos. La primera medición queda pendiente; con la segunda se fijan psi (la
 // última), su velocidad por diferencias y sus covarianzas. La aceleración arranca en cero con la
 // varianza estacionaria de Singer.
@@ -301,7 +314,9 @@ static void arrancar(EKFPieza *f, const MedicionEKF *m)
     f->fallos = 0;
     f->t = m->t; // el estado corresponde a la segunda medición
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Rechazos y adaptación de phi_k:
+// -------------------------------------------------------------
 // Inflación de P de psi_dot y psi_ddot por un rechazo: el filtro confía menos en la velocidad y
 // la aceleración que cree conocer. Tiene tope en tope_inflacion veces el prior de Singer
 // ((sigma_m tau_m)^2 y sigma_m^2): sin tope, la inflación compuesta llegaba a cientos de
@@ -327,7 +342,7 @@ static void inflar(EKFPieza *f)
         for (int j = 2; j < 6; ++j)
             f->P[IDX(i, j)] *= fac;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Blanco perdido: la incertidumbre de psi supera la FOV. Con P así, la puerta chi^2 acepta
 // cualquier detección y cada aceptación (que pone fallos = 0) fija velocidades sin sentido,
 // así que el contador de fallos nunca llega a reiniciar el filtro: mejor volver a arrancar
@@ -338,14 +353,14 @@ static int perdido(const EKFPieza *f)
     const double s2 = f->cfg.sigma_perdido * f->cfg.sigma_perdido;
     return s2 > 0.0 && f->P[IDX(0, 0)] + f->P[IDX(1, 1)] > s2; // traza del bloque de psi
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Cuenta un fallo y reinicia el filtro si son demasiados o si el blanco quedó perdido.
 static void contar_fallo(EKFPieza *f)
 {
     if (++f->fallos > f->cfg.max_fallos || perdido(f))
         ekf_reiniciar(f);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Rechazo de una medición: P de psi_dot y psi_ddot se infla (con tope) y, si es adaptativo,
 // phi_k se duplica (evidencia de maniobra), sin pasar de phi_max.
 static void rechazo(EKFPieza *f)
@@ -355,7 +370,7 @@ static void rechazo(EKFPieza *f)
         f->phi_k = f->cfg.phi_max;
     contar_fallo(f);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Ajusta phi_k con la media del NIS de las últimas `ventana` mediciones aceptadas, normalizado por
 // la media de la chi^2_2 truncada (1 = filtro bien calibrado):
 //  - media > 3: el blanco se mueve más de lo que el modelo espera -> phi_k se duplica (hasta phi_max);
@@ -383,7 +398,9 @@ static void adaptar(EKFPieza *f, double nis)
     } else if (prom < 1.0 && (f->phi_k /= 1.5) < 1.0)
         f->phi_k = 1.0;
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Corrección:
+// -------------------------------------------------------------
 // Evaluación de una medición contra el estado predicho: lo que hace falta para decidir si pasa la
 // puerta y, si pasa, para corregir.
 typedef struct {
@@ -393,7 +410,7 @@ typedef struct {
     double Si[4];    // S^-1, con S = H P H^T + R
     double nis;      // y^T S^-1 y: qué tan "sorprendente" es la medición (INFINITY si !ok)
 } Evaluacion;
-
+// -------------------------------------------------------------
 // Evalúa una medición sin aplicarla: predice lo que debería verse (h), calcula el residuo y,
 // el jacobiano H, la covarianza de la innovación S y el NIS. Aquí está la parte "extendida" del
 // filtro: h es no lineal y se linealiza alrededor del estado predicho.
@@ -433,13 +450,13 @@ static void evaluar(const EKFPieza *f, const MedicionEKF *m, Evaluacion *e)
         e->nis = e->y[0] * (e->Si[0] * e->y[0] + e->Si[1] * e->y[1])
                  + e->y[1] * (e->Si[2] * e->y[0] + e->Si[3] * e->y[1]);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Devuelve 1 si la medición es válida y su NIS no supera la puerta chi^2 al 99 %.
 static int pasa_la_puerta(const Evaluacion *e)
 {
     return e->ok && e->nis <= EKF_CHI2_2;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Corrección de Kalman con una medición que pasó la puerta, y ajuste de phi_k con su NIS.
 static void aplicar(EKFPieza *f, const Evaluacion *e)
 {
@@ -461,7 +478,7 @@ static void aplicar(EKFPieza *f, const Evaluacion *e)
     f->fallos = 0;
     adaptar(f, e->nis);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Devuelve 1 si la medición cae fuera de la puerta chi^2_2 de la predicción en su instante (solo
 // el píxel; una predicción detrás de la cámara también cuenta como fuera). No modifica el filtro.
 static int fuera_de_la_puerta(const EKFPieza *f, const MedicionEKF *m)
@@ -476,7 +493,7 @@ static int fuera_de_la_puerta(const EKFPieza *f, const MedicionEKF *m)
     const double nis = Si[0] * e0 * e0 + 2.0 * Si[1] * e0 * e1 + Si[3] * e1 * e1;
     return !(nis <= EKF_CHI2_2);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Corrige el filtro con una medición. Si no pasa la puerta, el rechazo sube phi_k (hipótesis de
 // maniobra) y la misma medición se vuelve a evaluar una vez con ese phi_k, predicha desde el
 // último posterior: si no, la medición que delató la maniobra se perdería y las siguientes, con
@@ -536,7 +553,7 @@ int ekf_corregir(EKFPieza *f, const MedicionEKF *m, double *nis_out)
     inflar(f); // tampoco pasa: queda el estado predicho, con P inflada como en un rechazo
     return 0;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Sin detección: solo predicción (informe: "se predice sin corregir"); tras max_fallos, o si
 // el blanco quedó perdido, se reinicia el filtro.
 void ekf_sin_medicion(EKFPieza *f, double t)

@@ -1,4 +1,8 @@
-// Lado de la Raspberry: EKF + MPC + enlace con la ESP32 (ver torreta.h).
+// torreta.c: lado de la Raspberry: EKF + MPC + enlace con la ESP32 (ver torreta.h).
+
+// Ideas clave: tres partes, en este orden: el reloj de la ESP32 visto desde la Raspberry, el
+// puerto serie (con una version vacia fuera de Linux) y la torreta, cuyo punto de entrada es
+// torreta_cuadro (pasos 1 a 4, numerados en el codigo).
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE // CLOCK_BOOTTIME
 #endif
@@ -6,13 +10,13 @@
 
 #include <time.h>
 
-// ================================================================================================
-// Reloj de la ESP32 (antes reloj.c)
-// ================================================================================================
-// Reloj de la ESP32 visto desde la Raspberry (ver torreta.h).
+// ==========================================================================================
+// Reloj de la ESP32 visto desde la Raspberry (ver torreta.h):
 
 #include <math.h>
 
+// -------------------------------------------------------------
+// Deja el reloj sin muestras ni desfase.
 void reloj_iniciar(Reloj *r, double ventana, double retardo_min)
 {
     r->ventana = ventana;
@@ -22,7 +26,8 @@ void reloj_iniciar(Reloj *r, double ventana, double retardo_min)
     r->desfase = 0.0;
     r->valido = 0;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
+// Agrega un reporte (t_estado de la ESP32, t_llegada de la Raspberry) y recalcula el desfase.
 void reloj_agregar(Reloj *r, double t_estado, double t_llegada)
 {
     if (!isfinite(t_estado) || !isfinite(t_llegada))
@@ -46,17 +51,16 @@ void reloj_agregar(Reloj *r, double t_estado, double t_llegada)
     r->desfase = mx + r->retardo_min;
     r->valido = 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
+// Lleva un instante del reloj de la Raspberry al de la ESP32.
 double reloj_a_esp32(const Reloj *r, double t)
 {
     return t + r->desfase;
 }
 
-// ================================================================================================
-// Puerto serie (antes uart.c)
-// ================================================================================================
+// ==========================================================================================
+// Puerto serie hacia la ESP32 y hora de la Raspberry (ver torreta.h):
 #ifdef __linux__
-// Puerto serie hacia la ESP32 y hora de la Raspberry (ver torreta.h).
 
 #include <errno.h>
 #include <fcntl.h>
@@ -69,6 +73,8 @@ double reloj_a_esp32(const Reloj *r, double t)
 #error "Ajustar la constante B921600 de uart_abrir"
 #endif
 
+// -------------------------------------------------------------
+// Abre el puerto en modo crudo 8N1, sin bloqueo, a 921600 baudios. Devuelve el descriptor o -1.
 int uart_abrir(const char *puerto)
 {
     const int fd = open(puerto, O_RDWR | O_NOCTTY | O_NONBLOCK);
@@ -91,7 +97,8 @@ int uart_abrir(const char *puerto)
     tcflush(fd, TCIOFLUSH); // descarta lo que la ESP32 mando antes (mensajes de arranque)
     return fd;
 }
-
+// -------------------------------------------------------------
+// Lee lo que haya sin esperar (0 si no hay nada, -1 si fallo).
 int uart_leer(int fd, uint8_t *buf, int max)
 {
     const ssize_t n = read(fd, buf, (size_t)max);
@@ -99,7 +106,8 @@ int uart_leer(int fd, uint8_t *buf, int max)
         return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
     return (int)n;
 }
-
+// -------------------------------------------------------------
+// Escribe los n bytes, reintentando mientras el puerto este ocupado.
 int uart_escribir(int fd, const uint8_t *buf, int n)
 {
     while (n > 0) {
@@ -114,7 +122,8 @@ int uart_escribir(int fd, const uint8_t *buf, int n)
     }
     return 1;
 }
-
+// -------------------------------------------------------------
+// Hora de la Raspberry (s, CLOCK_BOOTTIME).
 double uart_ahora(void)
 {
     struct timespec ts;
@@ -122,6 +131,8 @@ double uart_ahora(void)
     return ts.tv_sec + 1e-9 * ts.tv_nsec;
 }
 #else
+// -------------------------------------------------------------
+// Fuera de Linux (PC): sin puerto serie; la hora es la de C.
 int uart_abrir(const char *puerto)
 {
     (void)puerto;
@@ -145,18 +156,19 @@ double uart_ahora(void)
 }
 #endif
 
-// ================================================================================================
-// La torreta
-// ================================================================================================
+// ==========================================================================================
+// La torreta:
 #include <math.h>
 #include <string.h>
 
+// -------------------------------------------------------------
 // Ultimo reporte de estado guardado.
 static const Estado *ultimo(const Torreta *t)
 {
     return &t->hist[(t->hist_pos + TORRETA_HISTORIA - 1) % TORRETA_HISTORIA];
 }
-
+// -------------------------------------------------------------
+// Configuracion del MPC con los valores de la ESP32 (parametros.h) y latencia de 20 ms.
 MpcConfig torreta_config_mpc(void)
 {
     MpcConfig c = mpc_config_por_defecto();
@@ -171,8 +183,11 @@ MpcConfig torreta_config_mpc(void)
     c.latencia = 0.020;
     return c;
 }
-//---------------------------------------------------------------------------
-int torreta_iniciar(Torreta *t, const MpcConfig *cfg_mpc, const ConfigEKF *cfg_ekf)
+// -------------------------------------------------------------
+// Inicia MPC, supervisor del EKF, reloj y lector de tramas. Devuelve 0 si la latencia no es un numero entero
+// de ms o si el MPC no se pudo crear.
+int torreta_iniciar(Torreta *t, const MpcConfig *cfg_mpc, const ConfigEKF *cfg_ekf,
+                    const ConfigSeguimiento *cfg_seg)
 {
     memset(t, 0, sizeof(*t));
     const double L_ms = cfg_mpc->latencia * 1e3;
@@ -183,31 +198,35 @@ int torreta_iniciar(Torreta *t, const MpcConfig *cfg_mpc, const ConfigEKF *cfg_e
     if (!mpc_iniciar(&t->mpc, cfg_mpc))
         return 0;
     t->cfg_ekf = *cfg_ekf;
-    ekf_iniciar(&t->ekf, cfg_ekf, &t->mpc.cfg.geo);
+    t->cfg_seg = *cfg_seg;
+    seguimiento_iniciar(&t->seg, cfg_seg, cfg_ekf, &t->mpc.cfg.geo);
     // Retardo minimo de un reporte: lo que tarda su trama en el cable.
-    reloj_iniciar(&t->reloj, 2.0, (5 + PROTO_CARGA_ESTADO) * 10.0 / TORRETA_BAUDIOS);
-    proto_iniciar(&t->lector);
+    reloj_iniciar(&t->reloj, 2.0, (5 + PROTOCOLO_DATOS_ESTADO) * 10.0 / TORRETA_BAUDIOS);
+    protocolo_iniciar(&t->lector);
     return 1;
 }
-
+// -------------------------------------------------------------
+// Libera el solver del MPC.
 void torreta_liberar(Torreta *t)
 {
     mpc_liberar(&t->mpc);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
+// Procesa los bytes leidos de la UART: guarda cada reporte de estado en la historia y alimenta
+// el reloj. Si la ESP32 se reinicio, empieza de cero.
 void torreta_recibir(Torreta *t, const uint8_t *bytes, int n, double t_llegada)
 {
     for (int i = 0; i < n; ++i) {
-        if (proto_leer(&t->lector, bytes[i]) != PROTO_ESTADO)
+        if (protocolo_leer(&t->lector, bytes[i]) != PROTOCOLO_ESTADO)
             continue;
         Estado e;
-        proto_estado_de(&t->lector, &e);
+        protocolo_decodificar_estado(&t->lector, &e);
         if (t->hist_n > 0 && e.t_estado <= ultimo(t)->t_estado) {
             // La ESP32 se reinicio (su reloj volvio atras): el EKF y los planes recordados por el
             // MPC estan en el reloj viejo. Se empieza de cero (el reloj se reinicia solo).
             t->hist_n = t->hist_pos = 0;
             t->hay_plan = 0;
-            ekf_iniciar(&t->ekf, &t->cfg_ekf, &t->mpc.cfg.geo);
+            seguimiento_iniciar(&t->seg, &t->cfg_seg, &t->cfg_ekf, &t->mpc.cfg.geo);
             t->mpc.hist_n = t->mpc.hist_pos = 0;
             mpc_reiniciar(&t->mpc);
         }
@@ -221,7 +240,7 @@ void torreta_recibir(Torreta *t, const uint8_t *bytes, int n, double t_llegada)
         reloj_agregar(&t->reloj, e.t_estado * 1e-6, t_llegada);
     }
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Pose del encoder en el instante s (s, reloj de la ESP32): interpolada entre los dos reportes que
 // lo rodean; despues del ultimo, extrapolada con la velocidad comandada; antes del primero, la de
 // ese reporte.
@@ -247,7 +266,8 @@ static void pose_en(const Torreta *t, double s, double q[2])
     q[0] = b->q_enc[0];
     q[1] = b->q_enc[1];
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
+// Pixel y covarianza donde el EKF espera ver el blanco en el cuadro (para la percepcion).
 int torreta_puerta(const Torreta *t, double t_captura, double sigma, double s[2], double S[4])
 {
     if (t->hist_n == 0)
@@ -255,10 +275,11 @@ int torreta_puerta(const Torreta *t, double t_captura, double sigma, double s[2]
     const double t_m = reloj_a_esp32(&t->reloj, t_captura);
     double q[2];
     pose_en(t, t_m, q);
-    return ekf_puerta_imagen(&t->ekf, &t->mpc.cfg.geo, q, t_m, sigma, s, S);
+    return ekf_puerta_imagen(&t->seg.ekf, &t->mpc.cfg.geo, q, t_m, sigma, s, S);
 }
-//---------------------------------------------------------------------------
-int torreta_cuadro(Torreta *t, double t_captura, const double z[2], double sigma, uint8_t trama[PROTO_MAX],
+// -------------------------------------------------------------
+// Un cuadro: supervisor del EKF con la deteccion, MPC desde el ultimo estado de la ESP32 y trama del plan.
+int torreta_cuadro(Torreta *t, double t_captura, const double z[2], double sigma, uint8_t trama[PROTOCOLO_LARGO_MAX],
                    int *largo)
 {
     *largo = 0;
@@ -271,16 +292,17 @@ int torreta_cuadro(Torreta *t, double t_captura, const double z[2], double sigma
         return TORRETA_SIN_ESTADO;
     const Estado *e = ultimo(t);
 
-    // 1-2. Deteccion al reloj de la ESP32, con la pose de ese instante, y EKF.
+    // 1-2. Deteccion al reloj de la ESP32, con la pose de ese instante, y supervisor del EKF.
     const double t_m = reloj_a_esp32(&t->reloj, t_captura);
     t->t_m = t_m;
     pose_en(t, t_m, t->q_m);
+    MedicionEKF m = {t_m, {0.0, 0.0}, sigma, {t->q_m[0], t->q_m[1]}};
     if (z) {
-        MedicionEKF m = {t_m, {z[0], z[1]}, sigma, {t->q_m[0], t->q_m[1]}};
-        t->aceptada = ekf_corregir(&t->ekf, &m, &t->nis);
-    } else {
-        ekf_sin_medicion(&t->ekf, t_m);
+        m.z[0] = z[0];
+        m.z[1] = z[1];
     }
+    t->aceptada = seguimiento_cuadro(&t->seg, z ? &m : NULL, t_m);
+    t->nis = t->seg.nis;
 
     // Otro cuadro con el mismo ultimo reporte (cuadros que terminan casi juntos): su plan empieza
     // 1 ms despues que el anterior. Con el mismo t_inicio, la ESP32 lo descartaria si el anterior
@@ -295,7 +317,7 @@ int torreta_cuadro(Torreta *t, double t_captura, const double z[2], double sigma
 
     // 3. MPC desde el ultimo estado de la ESP32; el plan empieza en t_estado + L.
     const double x0[4] = {e->q[0], e->q[1], e->qd[0], e->qd[1]};
-    const MpcBlanco b = {ekf_predecir_blanco, &t->ekf};
+    const MpcBlanco b = {seguimiento_predecir_blanco, &t->seg};
     double U[MPC_HORIZONTE][2];
     t->mpc.cfg.latencia = L * 1e-6; // el MPC adelanta x0 hasta t_a + cfg.latencia
     const int r = mpc_resolver(&t->mpc, &b, e->t_estado * 1e-6, x0, U);
@@ -305,9 +327,9 @@ int torreta_cuadro(Torreta *t, double t_captura, const double z[2], double sigma
     Plan p;
     p.id = t->id++;
     p.t_inicio = e->t_estado + L;
-    for (int i = 0; i < PLAN_N; ++i)
+    for (int i = 0; i < HORIZONTE_MPC; ++i)
         for (int j = 0; j < 2; ++j)
             p.U[i][j] = (float)U[i][j];
-    *largo = proto_plan_codificar(&p, t->mpc.cfg.u_max, trama);
+    *largo = protocolo_codificar_plan(&p, t->mpc.cfg.u_max, trama);
     return r;
 }

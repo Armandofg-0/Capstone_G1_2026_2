@@ -1,6 +1,6 @@
 // CÓDIGO PARA PROBAR EL MOVIMIENTO DE LOS MOTORES (Revisar el informe)
 // * Datos:
-// - Drivers: 2 x DRV8825 (motor 1 = Tilt, motor 2 = Pan)
+// - Drivers: 2 x DRV8825 (motor 1 = Pan, motor 2 = Tilt)
 // - Cada eje oscila entre -AMPLITUD_DEG y +AMPLITUD_DEG con rampas de aceleración. 
 // - La posición al encender se toma como el centro (0°).
 
@@ -20,8 +20,7 @@ const float AMPLITUD_DEG = 60.0;   // oscila entre -AMPLITUD y +AMPLITUD [°]
 const float VEL_DEG_S    = 30.0;   // velocidad angular en estado estacionario [°/s]
 const float ACEL_DEG_S2  = 60.0;   // aceleración alpha en cada rampa [°/s^2]
 
-// Microstep por paso completo (N). Debe ser compatible con
-// MODE2_CABLEADO LOW: 1, 2, 4 u 8.
+// Microstep por paso completo (N): fijo a 1/8 en la PCB (no se configura por software).
 const int MICROSTEPS = 8;
 
 // Ancho del pulso STEP [us]. El DRV8825 exige >= 1,9 us.
@@ -31,24 +30,19 @@ const unsigned int STEP_PULSE_US = 3;
 // 2. PINES (ver tabla de conexiones del informe)
 // ============================================================
 
-// Motor 1 - Tilt
-const int M1_DIR_PIN   = 25;
-const int M1_STEP_PIN  = 26;
-const int M1_EN_PIN    = 12;   // GPIO12 es pin de strapping del ESP32: no debe
-                               // estar en HIGH al arrancar (nENBL tiene pull-down)
-const int M1_MODE0_PIN = 14;
-const int M1_MODE1_PIN = 27;
+// Motor 1 - Pan
+const int M1_STEP_PIN  = 17;
+const int M1_DIR_PIN   = 16;
+const int M1_EN_PIN    = 18;
+const int M1_FAULT_PIN = 23;   // nFAULT: drenador abierto, activo en bajo
 
-// Motor 2 - Pan
-const int M2_DIR_PIN   = 16;
-const int M2_STEP_PIN  = 17;
-const int M2_EN_PIN    = 19;
-const int M2_MODE0_PIN = 23;
-const int M2_MODE1_PIN = 18;
+// Motor 2 - Tilt
+const int M2_STEP_PIN  = 26;
+const int M2_DIR_PIN   = 25;
+const int M2_EN_PIN    = 13;
+const int M2_FAULT_PIN = 27;
 
-// MODE2 va cableado en ambos drivers, no a un GPIO.
-// LOW (a GND): hasta 1/8.  HIGH (a 3,3 V): 1/16 o 1/32.
-const int MODE2_CABLEADO = LOW;
+// MODE0, MODE1 y MODE2 van cableados en la PCB a 1/8 de paso, no a un GPIO.
 
 // SLEEP y RESET van cableados a 3,3 V en ambos drivers.
 
@@ -58,8 +52,8 @@ const int MODE2_CABLEADO = LOW;
 
 const float FULL_STEPS_PER_REV = 200.0;  // motor de 1,8° por paso
 
-const float R_TILT = 4.0;   // polea 20 -> 80 dientes (motor 1)
-const float R_PAN  = 3.2;   // polea 20 -> 64 dientes (motor 2)
+const float R_TILT = 4.0;   // polea 20 -> 80 dientes (motor 2)
+const float R_PAN  = 3.2;   // polea 20 -> 64 dientes (motor 1)
 
 // ============================================================
 // 4. CONSTANTES DERIVADAS (NO EDITAR)
@@ -78,40 +72,31 @@ const long EXTREMO_PAN  = lround(AMPLITUD_DEG * K_PAN);
 // ============================================================
 
 // Modo DRIVER: la librería solo maneja los pines STEP y DIR.
-AccelStepper motorTilt(AccelStepper::DRIVER, M1_STEP_PIN, M1_DIR_PIN);
-AccelStepper motorPan (AccelStepper::DRIVER, M2_STEP_PIN, M2_DIR_PIN);
+AccelStepper motorPan (AccelStepper::DRIVER, M1_STEP_PIN, M1_DIR_PIN);
+AccelStepper motorTilt(AccelStepper::DRIVER, M2_STEP_PIN, M2_DIR_PIN);
 
 // ============================================================
 // 6. FUNCIONES
 // ============================================================
-// NivelesModo: traduce "micro" (que puede ser 1,2, 4, 8) a la configuración
-// de los pines M0 y M1 para lograr dicha configuración de micro (si no es válido
-// retorna "false").
-bool nivelesModo(int micro, int &m0, int &m1)
-{
-  if (MODE2_CABLEADO == LOW) {
-    switch (micro) {
-      case 1: m0 = LOW;  m1 = LOW;  return true;
-      case 2: m0 = HIGH; m1 = LOW;  return true;
-      case 4: m0 = LOW;  m1 = HIGH; return true;
-      case 8: m0 = HIGH; m1 = HIGH; return true;
-    }
-  }
-  return false;
-}
-//----------------------------------------------------------------------------------------
-// configurarDriver: Deja el driver deshabilitado (EN = HIGH) y fija los pines MODE0 y MODE1. 
+// configurarDriver: Deja el driver deshabilitado (EN = HIGH) y nFAULT como entrada.
 // Las salidas se habilitan después, en setup().
 // el flujo para cada pin lógico es: 
 // habilitar la salida (pinMode) -> asignarle el nivel lógico deseado (digitalWrite)
-void configurarDriver(int en, int mode0, int mode1, int m0, int m1)
+void configurarDriver(int en, int fault)
 {
   pinMode(en, OUTPUT);
-  digitalWrite(en, HIGH); // salidas apagadas mientras se fija el modo
-  pinMode(mode0, OUTPUT);
-  pinMode(mode1, OUTPUT);
-  digitalWrite(mode0, m0);
-  digitalWrite(mode1, m1);
+  digitalWrite(en, HIGH); // salidas apagadas mientras se configura
+  pinMode(fault, INPUT_PULLUP); // nFAULT es de drenador abierto
+}
+//----------------------------------------------------------------------------------------
+// vigilarFalla: avisa por el monitor serie cuando el nFAULT de un driver cambia.
+void vigilarFalla(const char *nombre, int fault, bool &previa)
+{
+  const bool falla = digitalRead(fault) == LOW;
+  if (falla != previa) {
+    Serial.printf("%s: %s\n", nombre, falla ? "nFAULT en bajo (sobrecorriente o sobretemperatura)" : "driver sin falla");
+    previa = falla;
+  }
 }
 //----------------------------------------------------------------------------------------
 // configurarMotor: Convierte velocidad y aceleración del eje a pasos con k
@@ -147,16 +132,9 @@ void setup()
   Serial.begin(115200);
   delay(500);
 
-  // Niveles MODE0/MODE1 para el microstepping elegido
-  int m0, m1;
-  if (!nivelesModo(MICROSTEPS, m0, m1)) {
-    Serial.println("MICROSTEPS no es valido para el nivel de MODE2 cableado");
-    while (true) delay(1000); // se detiene el programa: configuración inválida
-  }
-
-  // Drivers: deshabilitados y con el modo fijado
-  configurarDriver(M1_EN_PIN, M1_MODE0_PIN, M1_MODE1_PIN, m0, m1);
-  configurarDriver(M2_EN_PIN, M2_MODE0_PIN, M2_MODE1_PIN, m0, m1);
+  // Drivers: deshabilitados (el modo de paso va fijo en la PCB)
+  configurarDriver(M1_EN_PIN, M1_FAULT_PIN);
+  configurarDriver(M2_EN_PIN, M2_FAULT_PIN);
 
   // Perfil de movimiento de cada eje
   configurarMotor(motorTilt, K_TILT, EXTREMO_TILT);
@@ -176,4 +154,13 @@ void loop()
 {
   oscilar(motorTilt, EXTREMO_TILT);
   oscilar(motorPan,  EXTREMO_PAN);
+
+  // Revisa nFAULT cada 50 ms (sin frenar las llamadas a run())
+  static unsigned long t_falla = 0;
+  static bool falla_pan = false, falla_tilt = false;
+  if (millis() - t_falla >= 50) {
+    t_falla = millis();
+    vigilarFalla("Pan",  M1_FAULT_PIN, falla_pan);
+    vigilarFalla("Tilt", M2_FAULT_PIN, falla_tilt);
+  }
 }

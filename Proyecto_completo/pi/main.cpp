@@ -1,7 +1,9 @@
-// torreta: programa de la Raspberry. Version basica del modo vivo del proyecto anterior
+// main.cpp: programa "torreta" de la Raspberry. Version basica del modo vivo del proyecto anterior
 // (control/src/vivo), sobre pi/4_torreta/torreta.h: camara de la Pi -> detector cvproj -> EKF + MPC
 // (torreta_cuadro) -> plan por la UART, con el dashboard.
-//
+
+// Ideas clave:
+// Uso:
 //     torreta [--config config/parametros.ini] [seccion.clave=valor ...]
 //
 // Configuracion, en capas (gana la ultima): config/parametros.ini, config/ajustes.ini (lo escribe el
@@ -19,6 +21,9 @@
 // Hilos: el principal (camara, deteccion, torreta, publicar), uno que lee la UART y sella la hora
 // de llegada de cada lectura (torreta_recibir necesita esa hora precisa: con ella estima el reloj
 // de la ESP32) y el del dashboard (publicador.hpp).
+//
+// Orden del archivo: lector INI, variables globales, configuracion (cargar), clases (Camara,
+// LectorUart, Deteccion), funciones del dashboard y main (pasos 1 a 5, numerados en el codigo).
 #include "detector.h"
 #include "publicador.hpp" // incluye dashboard.h, y este torreta.h
 
@@ -52,10 +57,9 @@
 #define SIN_STDERR "2>/dev/null"
 #endif
 
-//==================================================================================================
-// Lector de configuracion INI (copiado del proyecto anterior)
-//==================================================================================================
-// Lector de configuracion INI, en C (lo usan la aplicacion C++ y los ejecutables C).
+// ==========================================================================================
+// Lector de configuracion INI (copiado del proyecto anterior):
+// En C (lo usan la aplicacion C++ y los ejecutables C).
 //
 // Formato: lineas "[seccion]", lineas "clave = valor" y comentarios que empiezan con ';' o
 // '#'. Lo que aparece antes de la primera seccion es de [general]. Un ';' o '#' dentro de
@@ -68,23 +72,25 @@
 // no se escribio, el destino conserva su valor por defecto; si se escribio con un valor
 // invalido, se informa por stderr y el destino no cambia. ini_terminar() informa las
 // claves que nadie pidio (errores de tipeo) y dice si hubo algun error.
-
-
+// -------------------------------------------------------------
 #define INI_MAX_ENTRADAS 512
-
+// -------------------------------------------------------------
+// Una clave leida del archivo o de la linea de comandos:
 typedef struct {
     char clave[64];   // "seccion.clave"
     char texto[256];  // valor sin comentario ni comillas
     char origen[160]; // "archivo:linea" o "linea de comandos", para los mensajes
     int usada;
 } IniEntrada;
-
+// -------------------------------------------------------------
+// El lector completo (todas las claves y la cuenta de errores):
 typedef struct {
     int n;
     int errores;
     IniEntrada e[INI_MAX_ENTRADAS];
 } Ini;
-
+// -------------------------------------------------------------
+// Funciones del lector (definidas mas abajo):
 void ini_iniciar(Ini *ini);
 // Devuelve 0 si el archivo no se puede leer o tiene un error de formato.
 int ini_cargar_archivo(Ini *ini, const char *ruta);
@@ -117,8 +123,7 @@ void ini_superponer_seccion(Ini *ini, const char *seccion);
 
 // Informa las claves que nadie leyo. Devuelve 1 si no hubo ningun error.
 int ini_terminar(Ini *ini);
-
-
+// -------------------------------------------------------------
 // Un archivo INI es texto con secciones [nombre] y lineas "clave = valor" (config/torreta.ini).
 // Este lector guarda todas las claves como texto ("seccion.clave" -> "valor") y despues cada
 // modulo pide las suyas con el tipo que necesita (numero, entero, booleano, texto).
@@ -126,14 +131,14 @@ int ini_terminar(Ini *ini);
 // Sin memoria dinamica: las entradas viven en un arreglo fijo dentro de Ini. Los errores no
 // cortan la lectura: se informan por stderr, se cuentan y se sigue, para que el usuario vea
 // todos los problemas de una vez.
-
+// -------------------------------------------------------------
 // Deja el lector vacio, sin claves ni errores.
 void ini_iniciar(Ini *ini)
 {
     ini->n = 0;
     ini->errores = 0;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Quita los espacios del comienzo y del final, en el lugar.
 static char *recortar(char *s)
 {
@@ -144,13 +149,13 @@ static char *recortar(char *s)
         *--f = '\0';
     return s;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Copia un texto truncandolo a n - 1 caracteres y siempre termina en '\0'.
 static void copiar(char *dst, size_t n, const char *src)
 {
     snprintf(dst, n, "%s", src);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Guarda (o pisa) el texto de una clave.
 static void fijar(Ini *ini, const char *clave, const char *texto, const char *origen)
 {
@@ -170,7 +175,7 @@ static void fijar(Ini *ini, const char *clave, const char *texto, const char *or
     copiar(ini->e[i].origen, sizeof(ini->e[i].origen), origen);
     ini->e[i].usada = 0;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Valor a la derecha del '=': sin comentario al final y sin comillas. Modifica s.
 static char *valor(char *s)
 {
@@ -188,7 +193,7 @@ static char *valor(char *s)
         }
     return recortar(s);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Lee el archivo linea por linea: recuerda la seccion vigente y guarda cada clave con el
 // nombre "seccion.clave". Devuelve 0 si el archivo no se pudo abrir.
 int ini_cargar_archivo(Ini *ini, const char *ruta)
@@ -231,7 +236,7 @@ int ini_cargar_archivo(Ini *ini, const char *ruta)
     fclose(f);
     return 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Una asignacion "seccion.clave=valor" escrita en la linea de comandos: pisa la del archivo.
 int ini_asignar(Ini *ini, const char *asignacion, const char *origen)
 {
@@ -252,7 +257,7 @@ int ini_asignar(Ini *ini, const char *asignacion, const char *origen)
     fijar(ini, clave, recortar(igual + 1), origen);
     return 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Busca una clave y la marca como usada (para avisar despues de las que nadie pidio).
 static IniEntrada *tomar(Ini *ini, const char *clave)
 {
@@ -263,21 +268,21 @@ static IniEntrada *tomar(Ini *ini, const char *clave)
         }
     return NULL;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Informa y cuenta un valor que no tiene el tipo esperado.
 static void invalido(Ini *ini, const char *clave, const IniEntrada *e, const char *esperado)
 {
     fprintf(stderr, "%s: %s = '%s': se esperaba %s\n", e->origen, clave, e->texto, esperado);
     ini->errores++;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Texto crudo de una clave, o NULL si no existe.
 const char *ini_texto(Ini *ini, const char *clave)
 {
     const IniEntrada *e = tomar(ini, clave);
     return e ? e->texto : NULL;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Numero estricto: despues del numero solo pueden quedar espacios. El programa no cambia
 // el locale, asi que el separador decimal es siempre el punto.
 static int numero(const char *s, double *x)
@@ -294,7 +299,7 @@ static int numero(const char *s, double *x)
     *x = v;
     return 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Entero estricto: como numero(), pero sin decimales.
 static int entero(const char *s, long long *x)
 {
@@ -310,7 +315,7 @@ static int entero(const char *s, long long *x)
     *x = v;
     return 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Las funciones ini_leer_* buscan una clave y, si existe y es valida, escriben el valor en x.
 // Si no existe, x conserva su valor por defecto: por eso cada modulo llena primero sus
 // defectos y despues lee el INI encima.
@@ -320,14 +325,14 @@ void ini_leer_double(Ini *ini, const char *clave, double *x)
     if (e && !numero(e->texto, x))
         invalido(ini, clave, e, "un numero");
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 void ini_leer_float(Ini *ini, const char *clave, float *x)
 {
     double v = *x;
     ini_leer_double(ini, clave, &v);
     *x = (float)v;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 void ini_leer_int(Ini *ini, const char *clave, int *x)
 {
     const IniEntrada *e = tomar(ini, clave);
@@ -339,7 +344,7 @@ void ini_leer_int(Ini *ini, const char *clave, int *x)
     else
         invalido(ini, clave, e, "un entero");
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 void ini_leer_u64(Ini *ini, const char *clave, uint64_t *x)
 {
     const IniEntrada *e = tomar(ini, clave);
@@ -351,7 +356,7 @@ void ini_leer_u64(Ini *ini, const char *clave, uint64_t *x)
     else
         invalido(ini, clave, e, "un entero no negativo");
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 void ini_leer_bool(Ini *ini, const char *clave, int *x)
 {
     const IniEntrada *e = tomar(ini, clave);
@@ -369,7 +374,7 @@ void ini_leer_bool(Ini *ini, const char *clave, int *x)
     else
         invalido(ini, clave, e, "true o false");
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Una matriz diagonal 2x2 escrita como "a, b" (los dos elementos de la diagonal).
 void ini_leer_diagonal(Ini *ini, const char *clave, double W[4])
 {
@@ -392,7 +397,7 @@ void ini_leer_diagonal(Ini *ini, const char *clave, double W[4])
     } else
         invalido(ini, clave, e, "un numero o dos separados por coma");
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Texto de una clave, copiado a dst (truncado a n - 1 caracteres).
 void ini_leer_texto(Ini *ini, const char *clave, char *dst, size_t n)
 {
@@ -400,7 +405,7 @@ void ini_leer_texto(Ini *ini, const char *clave, char *dst, size_t n)
     if (e)
         copiar(dst, n, e->texto);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Una clave que debe ser una de varias palabras (por ejemplo "laser" u "objeto"): devuelve en
 // idx su posicion en la lista de opciones.
 int ini_leer_opcion(Ini *ini, const char *clave, const char *const opciones[], int n, int *idx)
@@ -420,7 +425,7 @@ int ini_leer_opcion(Ini *ini, const char *clave, const char *const opciones[], i
     ini->errores++;
     return 0;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Marca como usadas todas las claves de una seccion que este programa no lee (para que no se
 // informen como desconocidas).
 void ini_ignorar_seccion(Ini *ini, const char *seccion)
@@ -430,7 +435,7 @@ void ini_ignorar_seccion(Ini *ini, const char *seccion)
         if (!strncmp(ini->e[i].clave, seccion, n) && ini->e[i].clave[n] == '.')
             ini->e[i].usada = 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Aplica cada clave de [seccion] como una asignacion "seccion.clave=valor" (sin seccion, de
 // [general]) y la deja leida. La copia conserva el origen del texto: si nadie la pide, el mensaje
 // dice donde se escribio.
@@ -454,7 +459,7 @@ void ini_superponer_seccion(Ini *ini, const char *seccion)
         fijar(ini, clave, texto, de);
     }
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Informa las claves que nadie pidio (probablemente mal escritas) y devuelve cuantos errores
 // hubo en total.
 int ini_terminar(Ini *ini)
@@ -466,39 +471,44 @@ int ini_terminar(Ini *ini)
         }
     return ini->errores == 0;
 }
-
+// ==========================================================================================
+// Variables globales:
+// -------------------------------------------------------------
 // pi/5_dashboard/pagina.html, embebida por cmake/embeber.cmake (pagina_embebida.c, en el build).
 extern "C" {
 extern const unsigned char pagina_html[];
 extern const size_t pagina_html_n;
 }
-
+// -------------------------------------------------------------
 // Parametros del detector (pi/1_percepcion/detector.h), leidos de vivo.cvproj.
 Parametros gParametros;
 
-
-namespace {
-
+namespace { // Agrupa los nombres y variables del archivo (como en la ESP32).
+// ==========================================================================================
+// Constantes y estado del programa:
+// -------------------------------------------------------------
 const char *const RUTA_AJUSTES = "config/ajustes.ini";
 const char *const MARCA_NIVEL4 = "config/arranque_nivel4";
 const double SONDEO_S = 0.3;        // escucha de la ESP32 al arrancar
 const int ESPERA_ACCION_MS = 300;   // para que salga la respuesta HTTP antes de terminar
 const int REVISAR_CVPROJ = 10;      // cada cuantos cuadros se mira si cambio config/cvproj.txt
-
+// -------------------------------------------------------------
+// Ctrl+C o la parada de systemd (SIGINT/SIGTERM): el lazo principal termina al final del cuadro.
 std::atomic<bool> interrumpido{false};
 extern "C" void al_interrumpir(int) { interrumpido = true; }
-
+// -------------------------------------------------------------
 // Hora (s) del reloj de la Raspberry en que van la llegada de los reportes y la captura de los
 // cuadros: CLOCK_BOOTTIME (uart_ahora, torreta.h). Fuera de Linux no hay puerto serie: el programa
 // corre sin ESP32.
 double ahora_s() { return uart_ahora(); }
-
-//--------------------------------------------------------------------------------------------------
-// Configuracion
-
+// ==========================================================================================
+// Configuracion:
+// -------------------------------------------------------------
+// Toda la configuracion del programa (parametros.ini + ajustes.ini + linea de comandos):
 struct Config {
     MpcConfig mpc;
     ConfigEKF ekf;
+    ConfigSeguimiento seg;
     ParamsDashboard dash;
     int nivel = 0;
     char perfil[8] = "laser"; // laser (detector cvproj); avion y general, por implementar
@@ -513,10 +523,10 @@ struct Config {
     double sigma_px = 1.5;
     std::vector<std::pair<std::string, std::string>> ajustables; // clave y valor vigente, para /sistema
 };
-
+// -------------------------------------------------------------
 // Ini pesa ~250 kB: va estatico, no en la pila.
 Ini ini;
-
+// -------------------------------------------------------------
 // Avisa si parametros.ini no coincide con lo que se grabo en la ESP32 (parametros.h): manda la
 // ESP32, y la Pi planifica con los mismos valores que ella ejecuta.
 void comparar(const char *clave, double valor_h)
@@ -527,7 +537,9 @@ void comparar(const char *clave, double valor_h)
         std::fprintf(stderr, "torreta: %s = %g en el ini, pero la ESP32 se compilo con %g (parametros.h): se usa %g\n",
                      clave, x, valor_h, valor_h);
 }
-
+// -------------------------------------------------------------
+// Lee toda la configuracion en c: el archivo, despues las asignaciones, y cada seccion con sus
+// valores por defecto. Devuelve false si algo no carga (los errores se informan por stderr).
 bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Config &c)
 {
     ini_iniciar(&ini);
@@ -566,7 +578,6 @@ bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Conf
     ini_leer_double(&ini, "ekf.sigma_q", &c.ekf.sigma_q);
     ini_leer_bool(&ini, "ekf.adaptativo", &c.ekf.adaptativo);
     ini_leer_int(&ini, "ekf.max_fallos", &c.ekf.max_fallos);
-    ini_leer_int(&ini, "ekf.reiniciar_tras_fallos", &c.ekf.reiniciar_tras_fallos);
     ini_leer_double(&ini, "ekf.sigma_perdido", &c.ekf.sigma_perdido);
 
     // [solver]: tiene que ser el del solver generado.
@@ -596,6 +607,29 @@ bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Conf
         const bool futuro = !std::strcmp(c.perfil, "avion") || !std::strcmp(c.perfil, "general");
         std::fprintf(stderr, "torreta: vivo.perfil = %s %s\n", c.perfil,
                      futuro ? "todavia no esta implementado (por ahora solo laser)" : "no existe (laser, avion o general)");
+        ok = false;
+    }
+
+    // [seguimiento.<perfil>]: supervisor del EKF (docs/PREDICCION_PLAN.md). Solo se lee la
+    // seccion del perfil elegido; las de los otros perfiles quedan para cuando se elijan.
+    c.seg = seguimiento_config_por_defecto();
+    for (const char *p : {"laser", "avion", "general"}) {
+        char sec[32];
+        std::snprintf(sec, sizeof sec, "seguimiento.%s", p);
+        if (std::strcmp(p, c.perfil) != 0) {
+            ini_ignorar_seccion(&ini, sec);
+            continue;
+        }
+        const std::string pre = std::string(sec) + ".";
+        ini_leer_double(&ini, (pre + "t_prediccion").c_str(), &c.seg.t_prediccion);
+        ini_leer_double(&ini, (pre + "deriva_max").c_str(), &c.seg.deriva_max);
+        ini_leer_int(&ini, (pre + "confirmar").c_str(), &c.seg.confirmar);
+        ini_leer_double(&ini, (pre + "radio_confirmar").c_str(), &c.seg.radio_confirmar);
+    }
+    if (!(c.seg.t_prediccion >= 0.0) || !(c.seg.deriva_max > 0.0) || !(c.seg.radio_confirmar > 0.0)
+        || c.seg.confirmar < 2 || c.seg.confirmar > SEG_CONFIRMAR_MAX) {
+        std::fprintf(stderr, "torreta: seguimiento.%s: t_prediccion >= 0, deriva_max > 0, radio_confirmar > 0"
+                     " y confirmar de 2 a %d\n", c.perfil, SEG_CONFIRMAR_MAX);
         ok = false;
     }
     if (c.nivel < 0 || c.nivel > 4) {
@@ -642,7 +676,7 @@ bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Conf
     ini_ignorar_seccion(&ini, "esp32"); // solo el firmware
     return ini_terminar(&ini) && ok;
 }
-
+// -------------------------------------------------------------
 // Lineas seccion.clave=valor de un archivo de ajustes (vacio si no existe).
 std::vector<std::string> leerAjustes(const char *ruta)
 {
@@ -654,15 +688,16 @@ std::vector<std::string> leerAjustes(const char *ruta)
     }
     return v;
 }
-
-//--------------------------------------------------------------------------------------------------
+// ==========================================================================================
+// Clases:
+// -------------------------------------------------------------
 // Camara de la Pi: rpicam-vid entrega YUV420 crudo por un pipe. Sin SensorTimestamp: la captura es
 // la llegada menos la latencia supuesta. rpicam-vid no cambia la exposicion en marcha: para eso se
 // reinicia (reabrir).
-
 class Camara {
 public:
     ~Camara() { cerrar(); }
+    // Lanza rpicam-vid con la exposicion e (false si no se pudo).
     bool abrir(int ancho, int alto, double fps, const char *opciones, const Exposicion &e)
     {
         ancho_ = ancho;
@@ -714,13 +749,12 @@ private:
     double fps_ = 0;
     std::string opciones_;
 };
-
-//--------------------------------------------------------------------------------------------------
+// -------------------------------------------------------------
 // UART: un hilo lee sin parar y sella cada lectura con su hora; el principal las pasa a la torreta
 // (que no es de varios hilos) antes de cada cuadro.
-
 class LectorUart {
 public:
+    // Lanza el hilo lector (si la UART esta abierta); el destructor lo detiene y lo espera.
     explicit LectorUart(int fd) : fd_(fd)
     {
         if (fd_ >= 0) hilo_ = std::thread(&LectorUart::bucle, this);
@@ -746,6 +780,7 @@ private:
         double t;
         std::vector<uint8_t> b;
     };
+    // Hilo lector: lee la UART sin parar y guarda cada lectura con su hora de llegada.
     void bucle()
     {
         uint8_t b[512];
@@ -766,13 +801,12 @@ private:
     std::vector<Lectura> cola_;
     std::thread hilo_;
 };
-
-//--------------------------------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Detector cvproj con sus parametros en config/cvproj.txt (se recargan si cambia el archivo). El
 // detector tambien ajusta la exposicion: ver exposicionPedida.
-
 class Deteccion {
 public:
+    // Lee los parametros (o crea el archivo con los valores por defecto) y prepara el detector.
     Deteccion(const char *archivo, double fps, const Exposicion &inicial) : archivo_(archivo)
     {
         recargarSiCambio();
@@ -812,6 +846,7 @@ public:
     const char *estado() const { return estado_; }
 
 private:
+    // Relee el archivo de parametros si cambio su fecha de modificacion.
     void recargarSiCambio()
     {
         struct stat st;
@@ -828,10 +863,12 @@ private:
     int desde_revision_ = 0;
     char estado_[24] = "-";
 };
-
-//--------------------------------------------------------------------------------------------------
+// ==========================================================================================
+// Funciones del dashboard:
+// -------------------------------------------------------------
 // GET /sistema: lo que la pagina muestra de la configuracion y el chequeo de la ESP32 al arrancar.
-
+// -------------------------------------------------------------
+// Texto como cadena JSON (con comillas y escapes).
 std::string jsonTexto(const std::string &s)
 {
     std::string r = "\"";
@@ -841,7 +878,8 @@ std::string jsonTexto(const std::string &s)
     }
     return r + "\"";
 }
-
+// -------------------------------------------------------------
+// JSON completo de GET /sistema (configuracion, estado de la ESP32 y limites del MPC).
 std::string jsonSistema(const Config &c, bool abierto, const Torreta &t)
 {
     char num[256];
@@ -854,7 +892,7 @@ std::string jsonSistema(const Config &c, bool abierto, const Torreta &t)
     double q[2] = {NAN, NAN};
     if (t.hist_n > 0) {
         const Estado &e = t.hist[(t.hist_pos + TORRETA_HISTORIA - 1) % TORRETA_HISTORIA];
-        banderas = e.banderas;
+        banderas = e.flags;
         q[0] = e.q_enc[0];
         q[1] = e.q_enc[1];
     }
@@ -871,24 +909,25 @@ std::string jsonSistema(const Config &c, bool abierto, const Torreta &t)
                   c.mpc.q_min[1], c.mpc.q_max[1]);
     return j + num;
 }
-
+// -------------------------------------------------------------
 // Por que no se puede pasar al nivel 4 (nullptr si se puede): la misma regla que la pagina.
 const char *motivoNoNivel4(int fd, const Torreta &t, double ahora)
 {
     if (fd < 0) return "la UART no esta abierta";
     if (t.hist_n == 0 || ahora - t.t_llegada > REGISTRAR_ESP_VIGENTE) return "sin telemetria reciente de la ESP32";
     const Estado &e = t.hist[(t.hist_pos + TORRETA_HISTORIA - 1) % TORRETA_HISTORIA];
-    if (e.banderas & (ESTADO_SIN_ENC_PAN | ESTADO_SIN_ENC_TILT)) return "un encoder no responde";
+    if (e.flags & (ESTADO_SIN_ENC_PAN | ESTADO_SIN_ENC_TILT)) return "un encoder no responde";
+    if (e.flags & (ESTADO_FALLA_DRV_PAN | ESTADO_FALLA_DRV_TILT)) return "un driver esta en falla";
     return nullptr;
 }
 
 } // namespace
-
-//--------------------------------------------------------------------------------------------------
-
+// ==========================================================================================
+// Main:
+// Arranque (pasos 1 a 4) y lazo principal, un cuadro por vuelta (paso 5).
 int main(int argc, char **argv)
 {
-    // Configuracion: parametros.ini + ajustes.ini + linea de comandos.
+    // 1. Configuracion: parametros.ini + ajustes.ini + linea de comandos.
     const char *ruta = "config/parametros.ini";
     std::vector<std::string> asignaciones;
     for (int i = 1; i < argc; ++i) {
@@ -917,9 +956,9 @@ int main(int argc, char **argv)
         if (!cargar(ruta, asignaciones, cfg)) return 1;
     }
 
-    // Torreta (EKF + MPC) y UART.
+    // 2. Torreta (EKF + MPC) y UART.
     static Torreta tor;
-    if (!torreta_iniciar(&tor, &cfg.mpc, &cfg.ekf)) {
+    if (!torreta_iniciar(&tor, &cfg.mpc, &cfg.ekf, &cfg.seg)) {
         std::fprintf(stderr, "torreta: no se pudo iniciar el MPC (mpc.latencia en ms enteros, solver generado)\n");
         return 1;
     }
@@ -936,7 +975,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    // Dashboard.
+    // 3. Dashboard.
     std::unique_ptr<Publicador> pub;
     if (cfg.dash.habilitado) {
         pub.reset(new Publicador(cfg.dash, std::string(reinterpret_cast<const char *>(pagina_html), pagina_html_n)));
@@ -948,6 +987,7 @@ int main(int argc, char **argv)
         }
     }
 
+    // 4. Camara y detector.
     Exposicion exposicion;
     exposicion.shutter = cfg.shutter;
     exposicion.ganancia = cfg.ganancia;
@@ -960,6 +1000,8 @@ int main(int argc, char **argv)
     std::printf("torreta: nivel %d%s, %dx%d a %g fps, dashboard %s\n", nivel, bloqueado ? " (bloqueado)" : "",
                 cfg.ancho, cfg.alto, cfg.fps, pub ? "encendido" : "apagado");
 
+    // 5. Lazo principal: un cuadro por vuelta, hasta Ctrl+C, una falla de la camara o un reinicio
+    //    pedido desde la pagina.
     std::signal(SIGINT, al_interrumpir);
     std::signal(SIGTERM, al_interrumpir);
     bool parado = false; // parada en el nivel 4: no se envian mas planes
@@ -977,13 +1019,26 @@ int main(int argc, char **argv)
         const double t_llegada = ahora_s(), t_llegada_ms = reloj_pc_ms();
         const double t_captura = t_llegada - cfg.latencia_camara;
 
-        // Pedidos de la pagina.
+        // 5.1 Pedidos de la pagina (nivel, parada, reinicios).
         int pedido;
         if (pub && pub->nivelPedido(pedido) && !bloqueado && pedido >= 0 && pedido <= 3 && pedido != nivel) {
             nivel = pedido;
             pub->fijarNivel(nivel, false);
         }
-        if (pub && pub->comandoPedido() == COMANDO_PARAR) {
+        const int comando = pub ? pub->comandoPedido() : COMANDO_NINGUNO; // se consume al leerlo
+        if (comando == COMANDO_CERO) {
+            // Cero de vueltas: la torreta esta a mano cerca de (0, 0). Solo fuera del nivel 4 (la
+            // ESP32 ademas lo ignora con los motores encendidos).
+            if (nivel == 4 && !parado) {
+                std::printf("torreta: cero rechazado: en nivel 4 (primero Detener)\n");
+            } else {
+                uint8_t trama[PROTOCOLO_LARGO_MAX];
+                const int largo = protocolo_codificar_cero(CERO_PAN | CERO_TILT, trama);
+                std::printf("torreta: cero de vueltas enviado a la ESP32: %s\n",
+                            uart_escribir(fd, trama, largo) ? "ok" : "fallo la UART");
+            }
+        }
+        if (comando == COMANDO_PARAR) {
             // La UART solo lleva planes: parar es dejar de enviarlos (la ESP32 frena sola al agotarse
             // el vigente) y volver al nivel de los ajustes.
             if (nivel == 4) {
@@ -1011,7 +1066,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        // Datos generales del cuadro.
+        // 5.2 Datos generales del cuadro.
         DatosCuadro d;
         datos_cuadro_vaciar(&d);
         d.k = k++;
@@ -1022,10 +1077,10 @@ int main(int argc, char **argv)
         std::snprintf(d.perfil, sizeof d.perfil, "%s", cfg.perfil);
         d.us_publicar = us_publicar;
 
-        // Reportes de la ESP32 llegados hasta ahora: la pose mas fresca para la puerta y el EKF.
+        // 5.3 Reportes de la ESP32 llegados hasta ahora: la pose mas fresca para la puerta y el EKF.
         lector.vaciar(tor);
 
-        // Nivel 1: deteccion. Desde el nivel 2 el detector busca primero donde el EKF espera el
+        // 5.4 Nivel 1: deteccion. Desde el nivel 2 el detector busca primero donde el EKF espera el
         // laser (torreta_puerta), con la pose del instante de captura.
         double z[2] = {NAN, NAN};
         bool hay_z = false;
@@ -1052,12 +1107,12 @@ int main(int argc, char **argv)
             }
         }
 
-        // Niveles 2 a 4: EKF y MPC (torreta_cuadro); el plan sale por la UART solo en el 4. Antes,
+        // 5.5 Niveles 2 a 4: EKF y MPC (torreta_cuadro); el plan sale por la UART solo en el 4. Antes,
         // los reportes llegados durante la deteccion: el MPC parte del estado mas reciente.
         lector.vaciar(tor);
         int estado = 0, largo = 0;
         if (nivel >= 2 && !parado) {
-            uint8_t trama[PROTO_MAX];
+            uint8_t trama[PROTOCOLO_LARGO_MAX];
             const double t0 = reloj_pc_ms();
             estado = torreta_cuadro(&tor, t_captura, hay_z ? z : NULL, cfg.sigma_px, trama, &largo);
             d.ms_ctl = reloj_pc_ms() - t0;
@@ -1076,6 +1131,7 @@ int main(int argc, char **argv)
         }
         registrar_torreta(&tor, nivel, estado, largo, ahora_s(), &d);
 
+        // 5.6 Dashboard: dibuja sobre el video y publica el cuadro.
         if (pub) {
             if (nivel >= 1) det.dibujar(bgr); // candidatos y mascara, sobre el video
             const double t0 = reloj_pc_ms();

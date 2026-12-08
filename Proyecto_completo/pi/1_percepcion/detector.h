@@ -1,7 +1,7 @@
-// Detector del puntero láser. Basado en CVproj de James Mare (https://github.com/JMare/CVproj),
+// detector.h: detector del puntero láser. Basado en CVproj de James Mare (https://github.com/JMare/CVproj),
 // traducido y adaptado a la Pi Camera a 640x480.
-//
-// Cada cuadro (procesar):
+
+// Ideas clave: cada cuadro (procesar):
 //   1. Contraste local: cuánto más brilla cada píxel que su entorno. Las lámparas y paredes son
 //      grandes y quedan en ~0; el láser es un punto chico y queda completo.
 //   2. Manchas: umbral sobre el contraste, se unen los pedazos y se mide cada mancha.
@@ -23,7 +23,10 @@
 #include <string>
 #include <vector>
 
-// Una mancha que podría ser el láser
+// ==========================================================================================
+// Tipos:
+// -------------------------------------------------------------
+// Una mancha que podría ser el láser:
 struct Candidato
 {
     bool esLaser = false;       // ganó en este cuadro
@@ -35,18 +38,23 @@ struct Candidato
     int idPareja = -1;          // índice del candidato con que forma pareja, o -1
     bool enPuerta = false;      // cae dentro de la puerta del EKF (si hay una activa)
 };
-
-// Exposición de la cámara (rpicam-vid --shutter y --gain)
+// -------------------------------------------------------------
+// Exposición de la cámara (rpicam-vid --shutter y --gain):
 struct Exposicion
 {
     int shutter = 0;            // µs
     double ganancia = 1.0;      // ganancia analógica
     const char *motivo = "";    // por qué la pide el autoajuste (para el registro)
 };
-
+// ==========================================================================================
+// Detector:
+// -------------------------------------------------------------
+// Clase que hace todo el procesamiento de un cuadro (pasos 1 a 5 de arriba):
 class DetectorLaser
 {
 public:
+    // -------------------------------------------------------------
+    // Interfaz (la usa main.cpp):
     // Datos de la cámara que maneja quien llama. Sin esto el autoajuste solo mueve el umbral.
     // inicial es la exposición base: con la que se parte y a la que se vuelve sin autoajuste.
     void iniciarCamara(double fps, Exposicion inicial);
@@ -64,6 +72,8 @@ public:
     void dibujar(cv::Mat &img) const;
 
 private:
+    // -------------------------------------------------------------
+    // Funciones de cada paso (detector.cpp, en el mismo orden):
     // Pasos 1 y 2
     void segmentar(const cv::Mat &bgr);
     void buscarCandidatos();
@@ -82,6 +92,8 @@ private:
     void pedirExposicion(double exposicion, const char *motivo);
     int shutterMaximo() const;
 
+    // -------------------------------------------------------------
+    // Variables:
     // Imágenes del último cuadro
     cv::Mat brillo_;          // máximo de B, G, R
     cv::Mat contraste_;       // top-hat del brillo: lo chico que brilla más que su entorno
@@ -119,7 +131,9 @@ private:
     int cuadrosPidiendoCambio_ = 0;
     int cuadrosDesdeCambio_ = 0;
 };
-
+// ==========================================================================================
+// Parámetros:
+// -------------------------------------------------------------
 // Parámetros ajustables, a 640x480. Los valores por defecto son los probados en la Pi
 // (2026-12-02, sala con lámparas en el techo).
 struct Parametros
@@ -176,7 +190,7 @@ struct Parametros
     void leerArchivo(const std::string &ruta);      // los que no aparecen quedan como están
     void escribirArchivo(const std::string &ruta) const;
 };
-
+// -------------------------------------------------------------
 extern Parametros gParametros;  // la define quien arma el main
 
 #endif

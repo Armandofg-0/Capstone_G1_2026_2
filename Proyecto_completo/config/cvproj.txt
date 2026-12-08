@@ -1,7 +1,7 @@
 contrasteVentana
 25
 contrasteFondoMaxPct
-50
+70
 dilatacionPix
 2
 dilatacionIteraciones
@@ -11,7 +11,7 @@ candMaxObjetos
 candAreaMin
 4
 candAreaMax
-600
+1500
 colorTamanoCuadrado
 6
 colorSMin
@@ -29,7 +29,7 @@ puntajeRedondez
 areaEsperada
 40
 areaDifMax
-150
+800
 parejaDistMin
 12
 parejaDistMax

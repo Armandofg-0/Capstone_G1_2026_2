@@ -3,7 +3,14 @@
 // ============================================================
 //  Se supone que no se pierden pasos: la posición dada por los pasos es la verdad, y cada
 //  lectura del encoder se registra junto a ella. Todo sale por USB como CSV (921600 baud) para
-//  analizarlo en el PC; capturar.py lo guarda en un archivo.
+//  analizarlo en el PC; capturar.py lo guarda en un archivo y analizar.py lo procesa.
+//
+//  Corrección del tilt (CORREGIR_TILT): a las cuentas del tilt se les resta error_tilt(raw)
+//  (correccion_tilt.h, generado por generar_correccion.py) en la referencia y en los resúmenes P.
+//  Las líneas M siguen llevando la lectura cruda, más la corrección aplicada.
+//
+//  Si el muestreo se traba (un timeout del I2C), mover() no dispara de golpe los pasos atrasados:
+//  el motor no sigue la ráfaga y pierde pasos. Retoma el movimiento con una rampa nueva.
 //
 //  ANTES DE EMPEZAR: dejar la torreta cerca de (0, 0) con los motores apagados. La vuelta del
 //  motor en que está cada eje se deduce del cero (CERO_ENC), así que el eje tiene que estar a
@@ -16,6 +23,8 @@
 //    t  lo mismo con el tilt
 //    P  barridos continuos del pan, ida y vuelta, a cada velocidad de VEL_CONTINUO
 //    T  lo mismo con el tilt
+//    m  medir topes: drivers apagados, llevar cada eje a mano hasta sus topes; 'q' termina y da
+//       TOPES,<pan_min>,<pan_max>,<tilt_min>,<tilt_max> (rad, según el encoder)
 //    i  muestra el estado de los encoders (texto)
 //    d  apaga los drivers (la próxima prueba vuelve a tomar la referencia)
 //    q  aborta la prueba en curso (los ejes quedan donde estén, con los drivers encendidos)
@@ -29,11 +38,13 @@
 //        encoder). Ángulo según los pasos: q = q_ini + pasos * rad_por_micropaso
 //    B,<tipo>,<eje>,<idx>,<sentido>,<extra>   empieza un bloque: traslado, mov, asentamiento,
 //        punto, continuo (extra = velocidad en grados/s), estatico_on, estatico_off, regreso
-//    M,<t_us>,<pasos0>,<raw0>,<err0>,<pasos1>,<raw1>,<err1>   una muestra de los dos ejes
-//        (cada 1 ms). raw: 0-4095 en crudo (-1 si falló); err: código de I2C (0 = bien)
+//    CORR,<eje>,<0|1>,<nodos>                 corrección del encoder activa en ese eje
+//    M,<t_us>,<pasos0>,<raw0>,<err0>,<pasos1>,<raw1>,<err1>,<corr1>   una muestra de los dos ejes
+//        (cada 1 ms). raw: 0-4095 en crudo (-1 si falló); err: código de I2C (0 = bien);
+//        corr1: error_tilt(raw1) restado, en centésimas de cuenta (0 si no se corrige)
 //    P,<eje>,<idx>,<sentido>,<pasos>,<n>,<n_ok>,<media>,<desv>,<min>,<max>,<status>,<agc>,<mag>
 //        resumen de un punto del barrido; media, min y max en cuentas desenvueltas
-//        (4096 * vueltas + raw) durante el bloque
+//        (4096 * vueltas + raw, menos la corrección) durante el bloque
 //    ABORT,<motivo>
 //    FIN,<cmd>,<ok|abort>
 //    # ...                                    texto para leer
@@ -43,6 +54,8 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
+
+#include "correccion_tilt.h"
 
 // ------------------------------------------------------------
 // Configuración de la torreta (= Proyecto_completo/esp32/src/config.h)
@@ -56,13 +69,15 @@ const int PIN_FAULT[2] = {23, 27}; // nFAULT: drenador abierto, activo en bajo
 
 const int SIGNO_DIR[2] = {-1, -1};
 const int SIGNO_ENC[2] = {-1, -1};
-const int CERO_ENC[2] = {2454, 2844};
+const int CERO_ENC[2] = {762, 2091};
 const int MICROPASOS = 8; // fijo a 1/8 en la PCB
 const double RELACION[2] = {3.2, 4.0};
 const double PASOS_VUELTA = 200.0;
 
-const double Q_MIN[2] = {-1.7257, -0.3612}; // rad
-const double Q_MAX[2] = {1.8791, 0.7567};
+// rad. Topes mecánicos (Proyecto_completo/config/parametros.ini, 2026-12-04): pan -2.0272 y
+// +2.0392, tilt -0.5274 y +0.8800. El pan barre ±2.0272, lo más amplio que es simétrico.
+const double Q_MIN[2] = {-2.0272, -0.5274};
+const double Q_MAX[2] = {2.0272, 0.8800};
 
 // ------------------------------------------------------------
 // Parámetros de las pruebas
@@ -81,6 +96,8 @@ const double VEL_CONTINUO[] = {5.0, 20.0, 60.0}; // grados/s de los barridos con
 const double ACEL_CONTINUO = 100.0;
 const double VEL_TRASLADO = 20.0;
 const uint32_t ESTATICO_MS = 5000;
+const bool CORREGIR_TILT = true;            // restar error_tilt(raw) a las cuentas del tilt
+const uint32_t ATRASO_MAX_US = 5000;        // atraso de un paso que se considera muestreo trabado
 
 // ------------------------------------------------------------
 namespace {
@@ -110,10 +127,11 @@ struct {
     int eje = 0;
     uint32_t n = 0, n_ok = 0;
     double s = 0, s2 = 0;
-    long mn = 0, mx = 0;
+    double mn = 0, mx = 0;
 } acum;
 
 uint32_t t_muestra = 0; // próxima muestra (micros)
+bool registrar = true;  // muestrear() envía las líneas M (no durante la medición de topes)
 
 // ------------------------------------------------------------
 // I2C
@@ -146,7 +164,10 @@ long desenvolver(int i, int raw)
     return 4096L * vueltas[i] + raw;
 }
 
-double q_de_cuentas(int i, long cuentas)
+// Error del encoder (cuentas) que se resta a la lectura cruda raw del eje i.
+double correccion(int i, int raw) { return (i == 1 && CORREGIR_TILT) ? error_tilt(raw) : 0.0; }
+
+double q_de_cuentas(int i, double cuentas)
 {
     return SIGNO_ENC[i] * (cuentas - CERO_ENC[i]) * (2.0 * M_PI / 4096.0) / RELACION[i];
 }
@@ -157,24 +178,31 @@ void muestrear()
 {
     int raw[2];
     uint8_t err[2];
+    double corr[2] = {0.0, 0.0};
     const uint32_t t = micros();
     for (int i = 0; i < 2; ++i) {
         err[i] = leer_raw(i, raw[i]);
         if (!err[i]) {
-            const long c = desenvolver(i, raw[i]);
+            corr[i] = correccion(i, raw[i]);
+            const double c = desenvolver(i, raw[i]) - corr[i];
             if (acum.activo && acum.eje == i) {
                 if (acum.n_ok == 0) acum.mn = acum.mx = c;
                 acum.n_ok++;
                 acum.s += c;
-                acum.s2 += (double)c * c;
+                acum.s2 += c * c;
                 acum.mn = min(acum.mn, c);
                 acum.mx = max(acum.mx, c);
             }
         }
         if (acum.activo && acum.eje == i) acum.n++;
     }
-    Serial.printf("M,%lu,%ld,%d,%u,%ld,%d,%u\n", (unsigned long)t, pasos[0], raw[0], err[0], pasos[1], raw[1], err[1]);
+    if (registrar)
+        Serial.printf("M,%lu,%ld,%d,%u,%ld,%d,%u,%ld\n", (unsigned long)t, pasos[0], raw[0], err[0], pasos[1],
+                      raw[1], err[1], lround(corr[1] * 100.0));
 }
+
+// Ángulo del eje i (rad) según el encoder, con la última lectura desenvuelta.
+double q_encoder(int i) { return q_de_cuentas(i, 4096.0 * vueltas[i] + raw_prev[i] - correccion(i, raw_prev[i])); }
 
 void servicio()
 {
@@ -227,12 +255,21 @@ bool mover(int i, long objetivo, double vel_grados, double acel_grados)
     const double k = (M_PI / 180.0) / rad_paso[i]; // micropasos por grado
     const double vmax = vel_grados * k, a = acel_grados * k;
     uint32_t t_paso = micros();
+    long n0 = 0; // paso en que empezó la rampa de aceleración
     for (long n = 0; n < N; ++n) {
-        const double v = min(vmax, min(sqrt(2.0 * a * (n + 1)), sqrt(2.0 * a * (N - n))));
         while ((int32_t)(micros() - t_paso) < 0) {
             servicio();
             if (abortado) return false;
         }
+        // Muestreo trabado: sin ráfaga de pasos atrasados, se retoma desde aquí con una rampa nueva.
+        const int32_t atraso = (int32_t)(micros() - t_paso);
+        if (atraso > (int32_t)ATRASO_MAX_US) {
+            Serial.printf("# %s: muestreo trabado %ld ms, se retoma con rampa nueva\n", NOMBRE[i],
+                          (long)(atraso / 1000));
+            n0 = n;
+            t_paso = micros();
+        }
+        const double v = min(vmax, min(sqrt(2.0 * a * (n - n0 + 1)), sqrt(2.0 * a * (N - n))));
         digitalWrite(PIN_STEP[i], HIGH);
         delayMicroseconds(3);
         digitalWrite(PIN_STEP[i], LOW);
@@ -262,7 +299,7 @@ void tomar_referencia()
             raw_prev[i] = raw;
             vueltas[i] = lround(-((double)raw - CERO_ENC[i]) / 4096.0);
             c[i] = 4096L * vueltas[i] + raw;
-            q_ini[i] = q_de_cuentas(i, c[i]);
+            q_ini[i] = q_de_cuentas(i, c[i] - correccion(i, raw));
         } else {
             q_ini[i] = 0.0;
         }
@@ -296,6 +333,7 @@ void imprimir_cfg()
                       SIGNO_DIR[i], SIGNO_ENC[i], CERO_ENC[i], Q_MIN[i], Q_MAX[i], rad_paso[i]);
     Serial.printf("CFGP,%.3f,%lu,%lu,%.2f,%.2f,%.3f\n", PASO_GRADOS, (unsigned long)ASENTAMIENTO_MS,
                   (unsigned long)MUESTRAS_PUNTO, VEL_PUNTO, ACEL_PUNTO, MARGEN);
+    Serial.printf("CORR,1,%d,%d\n", CORREGIR_TILT ? 1 : 0, ERROR_TILT_NODOS);
 }
 
 void bloque(const char *tipo, int eje, int idx, int sentido, double extra)
@@ -365,7 +403,7 @@ void barrido_grados(int i)
             if (leer(i, REG_AGC, g, 3)) g[0] = g[1] = g[2] = 0xFF;
             const double media = acum.n_ok ? acum.s / acum.n_ok : 0.0;
             const double var = acum.n_ok > 1 ? (acum.s2 - acum.n_ok * media * media) / (acum.n_ok - 1) : 0.0;
-            Serial.printf("P,%d,%d,%d,%ld,%lu,%lu,%.3f,%.4f,%ld,%ld,%u,%u,%u\n", i, idx, sentido, pasos[i],
+            Serial.printf("P,%d,%d,%d,%ld,%lu,%lu,%.3f,%.4f,%.2f,%.2f,%u,%u,%u\n", i, idx, sentido, pasos[i],
                           (unsigned long)acum.n, (unsigned long)acum.n_ok, media, sqrt(max(var, 0.0)), acum.mn,
                           acum.mx, st[0], g[0], ((g[1] & 0x0F) << 8) | g[2]);
         }
@@ -408,10 +446,43 @@ void info()
     }
 }
 
+// Medición de topes: drivers apagados, se lleva cada eje a mano hasta sus dos topes y se registran
+// el mínimo y el máximo del ángulo según el encoder (las vueltas del motor se siguen a 1 kHz). Hay
+// que empezar en (0, 0): la vuelta del motor se deduce del cero. Termina con 'q'.
+void medir_topes()
+{
+    apagar();
+    tomar_referencia();
+    registrar = false;
+    double qmin[2], qmax[2];
+    for (int i = 0; i < 2; ++i) qmin[i] = qmax[i] = q_encoder(i);
+    Serial.println("# llevar cada eje a mano hasta sus dos topes; q para terminar");
+    uint32_t t_imp = millis();
+    while (!abortado) {
+        servicio();
+        for (int i = 0; i < 2; ++i) {
+            const double q = q_encoder(i);
+            qmin[i] = min(qmin[i], q);
+            qmax[i] = max(qmax[i], q);
+        }
+        if (millis() - t_imp >= 250) {
+            t_imp = millis();
+            Serial.printf("# PAN %7.2f [%7.2f, %7.2f] | TILT %7.2f [%7.2f, %7.2f] grados\n", q_encoder(0) * 180 / M_PI,
+                          qmin[0] * 180 / M_PI, qmax[0] * 180 / M_PI, q_encoder(1) * 180 / M_PI,
+                          qmin[1] * 180 / M_PI, qmax[1] * 180 / M_PI);
+        }
+    }
+    abortado = false; // 'q' es el final normal
+    registrar = true;
+    Serial.printf("TOPES,%.4f,%.4f,%.4f,%.4f\n", qmin[0], qmax[0], qmin[1], qmax[1]);
+    Serial.printf("# pan_min = %.4f, pan_max = %.4f, tilt_min = %.4f, tilt_max = %.4f (rad)\n", qmin[0], qmax[0],
+                  qmin[1], qmax[1]);
+}
+
 void ayuda()
 {
     Serial.println("# comandos: e estatico | p/t barrido grado a grado pan/tilt | P/T continuo pan/tilt | "
-                   "i info | d apagar drivers | q abortar");
+                   "m medir topes a mano | i info | d apagar drivers | q abortar/terminar");
     Serial.println("LISTO");
 }
 
@@ -429,6 +500,7 @@ void ejecutar(char c)
         case 't': barrido_grados(1); break;
         case 'P': barrido_continuo(0); break;
         case 'T': barrido_continuo(1); break;
+        case 'm': medir_topes(); break;
     }
     if (abortado) Serial.printf("ABORT,%s\n", motivo);
     Serial.printf("FIN,%c,%s\n", c, abortado ? "abort" : "ok");
@@ -464,7 +536,7 @@ void loop()
     if (!Serial.available()) return;
     const char c = Serial.read();
     switch (c) {
-        case 'e': case 'p': case 't': case 'P': case 'T': ejecutar(c); ayuda(); break;
+        case 'e': case 'p': case 't': case 'P': case 'T': case 'm': ejecutar(c); ayuda(); break;
         case 'i': info(); break;
         case 'd': apagar(); Serial.println("# drivers apagados"); break;
         case 'h': case '?': ayuda(); break;

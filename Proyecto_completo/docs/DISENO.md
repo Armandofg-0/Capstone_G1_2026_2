@@ -185,7 +185,7 @@ En la torreta real se usaron, el 2026-11-20, W_u = W_Δ = 0,3 y u_max = 20 rad/s
 |---|---|---|---|
 | `sigma_m`, `tau_m` | 0,5 rad/s², 1 s | **4 rad/s², 0,5 s** | Con 0,5, un blanco que maniobra a 5 rad/s² hacía reiniciar el filtro ~23 veces en 6 s (cada reinicio, un frenado del MPC). Barrido de 0,5 a 8 y de 0,5 a 2 s |
 | `max_fallos` | 10 cuadros (0,33 s) | **17 (0,34 s)** | El mismo tiempo. Más no cambió nada: en oclusiones largas actúa antes el MPC (`r_fov`) |
-| `reiniciar_tras_fallos` | 3 (0,1 s) | **3 (60 ms)** | Con 2 se reengancha antes tras un giro brusco, pero se reinicia el doble de veces sobre detecciones falsas; con 1, una detección falsa tras un cuadro perdido basta |
+| `reiniciar_tras_fallos` | 3 (0,1 s) | **3 (60 ms)** | Con 2 se reengancha antes tras un giro brusco, pero se reinicia el doble de veces sobre detecciones falsas; con 1, una detección falsa tras un cuadro perdido basta. **Desde el 2026-12-08 no se usa**: el supervisor (`seguimiento.c`) lo fuerza a 0 y lo reemplaza la confirmación de candidatas (`docs/PREDICCION_PLAN.md`) |
 | `ventana` | 5 (0,17 s) | **8 (0,16 s)** | El mismo tiempo (4 u 8, sin diferencia medible) |
 | `phi_max`, `inflacion_fallo`, `tope_inflacion`, `sigma_q`, `sigma_perdido` | 16, 2, 4, 10⁻³ rad, 0,5 rad | sin cambio | `phi_max` de 16 a 256 y `tope_inflacion` de 4 a 16 no cambiaron nada |
 

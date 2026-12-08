@@ -37,14 +37,14 @@ const int PIN_FAULT[2] = {23, 27};
 // Ejes: sentido, cero del encoder (cuentas del motor), micropasos y relación de transmisión
 const int SIGNO_DIR[2] = {-1, -1};
 const int SIGNO_ENC[2] = {-1, -1};
-const int CERO_ENC[2] = {2454, 2844};
+const int CERO_ENC[2] = {762, 2091};
 const int MICROPASOS = 8; // fijo a 1/8 de paso en la PCB
 const double RELACION[2] = {3.2, 4.0}; // relación dadas las poleas impresas
 const double PASOS_VUELTA = 200.0;
 
 // Límites de recorrido (rad)
-const double Q_MIN[2] = {-1.7257, -0.3612}; // pan, tilt
-const double Q_MAX[2] = {1.8791, 0.7567};
+const double Q_MIN[2] = {-2.0272, -0.5274}; // pan, tilt
+const double Q_MAX[2] = {2.0392, 0.8800};
 const double MARGEN_LIMITE = 0.05;
 
 // Lazo

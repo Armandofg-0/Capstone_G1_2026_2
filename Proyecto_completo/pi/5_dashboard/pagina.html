@@ -121,6 +121,10 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; pa
 #tabla-esp { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 4px 0 8px; }
 #tabla-esp th, #tabla-esp td { padding: 3px 4px; text-align: right; border-bottom: 1px solid var(--grid); }
 #tabla-esp th:first-child, #tabla-esp td:first-child { text-align: left; }
+/* Flechas de la velocidad comandada (minimas: solo opacidad, sin dibujo) */
+#flechas { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+#flechas .cruz { display: grid; grid-template-columns: repeat(3, 14px); grid-template-rows: repeat(3, 14px); line-height: 14px; text-align: center; font-size: 12px; color: var(--ink); }
+#flechas .cruz span { opacity: .15; }
 #p-esp32 .botones button { padding: 3px 8px; font-size: 12px; }
 #p-esp32 button:disabled { opacity: .45; cursor: not-allowed; }
 #esp-estado { font-size: 12.5px; margin-bottom: 4px; }
@@ -176,8 +180,8 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
         <dd>Ventana del seguidor: la zona donde se busca el blanco mientras está enganchado. Si desaparece, se está buscando en toda la imagen. Nivel 1+.</dd>
         <dt><i style="background:var(--ov-est)"></i>Punto y elipse</dt>
         <dd>Estimación ŝ del EKF: dónde el filtro cree que está el blanco. La elipse es la puerta chi²: una medición fuera de ella se rechaza como atípica. Nivel 2+.</dd>
-        <dt><i style="background:var(--ov-est)"></i>Anillo y elipse punteados</dt>
-        <dd>Predicción sin medición: al perder el blanco se copia el estado del EKF y se predice solo, sin corregir, durante <code>prediccion_vista.duracion</code> segundos (la edad va al lado). Es lo que el filtro esperaba con lo que sabía; no mueve la torreta ni guía la búsqueda. Nivel 2+.</dd>
+        <dt><i style="background:var(--ov-est)"></i>Anillo y texto del modo</dt>
+        <dd>Última certeza: dónde estaba el blanco la última vez que el EKF aceptó una detección, con el modo del supervisor y el tiempo sin certeza al lado. Abajo a la izquierda va siempre el modo: «siguiendo» (con detecciones), «prediciendo» (sigue la predicción del EKF, como mucho <code>seguimiento.&lt;perfil&gt;.t_prediccion</code> s y sin alejarse más de <code>deriva_max</code> del anillo) o «volviendo» (la torreta vuelve al anillo y espera). Nivel 2+.</dd>
         <dt><i style="background:var(--ov-hor)"></i>Línea con puntos</dt>
         <dd>Horizonte del MPC: la trayectoria que el controlador predice para el blanco en la imagen durante los próximos pasos. Apunta hacia donde se moverá; es aproximada (rumbo ≈ píxel). Nivel 3+.</dd>
       </dl>
@@ -208,9 +212,14 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
         <tr><td>Pan</td><td id="eq0">-</td><td id="emin0">-</td><td id="emax0">-</td></tr>
         <tr><td>Tilt</td><td id="eq1">-</td><td id="emin1">-</td><td id="emax1">-</td></tr>
       </table>
+      <div id="flechas" title="Velocidad comandada por la ESP32: la flecha se enciende con la velocidad (llena a QD_MAX)">
+        <div class="cruz"><i></i><span id="f-arr">▲</span><i></i><span id="f-izq">◀</span><i></i><span id="f-der">▶</span><i></i><span id="f-aba">▼</span><i></i></div>
+        <div id="f-txt">comandado: -</div>
+      </div>
       <div class="botones">
         <button id="c-nivel4">Arrancar en nivel 4</button>
         <button id="c-detener" class="secundario">Detener (volver a los ajustes)</button>
+        <button id="c-cero" class="secundario" title="Con los motores apagados: pon la torreta a mano cerca de (0, 0) y aprieta">Fijar (0, 0) aquí</button>
       </div>
       <div id="esp-n4">El nivel 4 vale para un solo arranque: tras un corte de luz se vuelve al nivel de los ajustes.</div>
     </section>
@@ -328,6 +337,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
       try { evento = JSON.parse(m.data); } catch (e) { return; }
       sseViva = true;
       alRecibirEvento();
+      pintarFlechas();
     };
     es.onerror = function () {
       es.close(); sseViva = false;
@@ -343,7 +353,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     { id: "z", txt: "z y sigma", nivel: 1, color: "--ov-z", activa: true },
     { id: "ventana", txt: "ventana del seguidor", nivel: 1, color: "--ov-z", activa: true },
     { id: "est", txt: "s^ y puerta de S", nivel: 2, color: "--ov-est", activa: true },
-    { id: "vista", txt: "prediccion sin medicion", nivel: 2, color: "--ov-est", activa: true },
+    { id: "cert", txt: "ultima certeza y modo", nivel: 2, color: "--ov-est", activa: true },
     { id: "hor", txt: "horizonte del MPC", nivel: 3, color: "--ov-hor", activa: true }
   ];
   function capaActiva(id) { return capas.some(function (c) { return c.id === id && c.activa; }); }
@@ -429,21 +439,23 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
         hechas.push("puerta");
       punto(m.s_hat[0], m.s_hat[1], 4, leerCss("--ov-est")); hechas.push("est");
     }
-    if (capaActiva("vista") && par(m.s_vista)) {
-      // Prediccion al perder el blanco: una copia del EKF que solo se predice (no vuelve al lazo).
+    if (capaActiva("cert") && m.modo_seg) {
+      // Supervisor del EKF: el modo (siempre, abajo a la izquierda) y, fuera de "siguiendo", el
+      // anillo de la ultima certeza con el modo y los s desde ella.
       var cv = leerCss("--ov-est");
-      if (m.S_vista && m.S_vista.every(fin) && fin(m.chi2_puerta))
-        elipse(m.s_vista[0], m.s_vista[1], m.S_vista, m.chi2_puerta, cv, true);
-      var anillo = new Path2D(); anillo.arc(m.s_vista[0], m.s_vista[1], 5, 0, 2 * Math.PI);
-      trazo(anillo, cv, 2);
-      if (fin(m.edad_vista)) {
-        var et = "pred. " + m.edad_vista.toFixed(1) + " s";
+      var texto = function (t, x, y) {
         ctx.save(); ctx.font = "12px system-ui, sans-serif"; ctx.fillStyle = cv;
         ctx.strokeStyle = "rgba(0,0,0,.7)"; ctx.lineWidth = 3;
-        ctx.strokeText(et, m.s_vista[0] + 9, m.s_vista[1] - 9); ctx.fillText(et, m.s_vista[0] + 9, m.s_vista[1] - 9);
-        ctx.restore();
+        ctx.strokeText(t, x, y); ctx.fillText(t, x, y); ctx.restore();
+      };
+      var et = m.modo_seg.replace("_", " ") + (fin(m.edad_cert) ? " " + m.edad_cert.toFixed(2) + " s" : "");
+      texto(et, 8, H - 10);
+      if (par(m.s_cert)) {
+        var anillo = new Path2D(); anillo.arc(m.s_cert[0], m.s_cert[1], 6, 0, 2 * Math.PI);
+        trazo(anillo, cv, 2, true);
+        texto(et, m.s_cert[0] + 9, m.s_cert[1] - 9);
       }
-      hechas.push("vista");
+      hechas.push("cert");
     }
     if (capaActiva("hor") && m.horizonte && m.horizonte.length) {
       var h = new Path2D(), dibujado = false;
@@ -597,7 +609,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   /* ---------- Sistema: chequeo, configuracion y reinicio ---------- */
   // "Los pedidos de la pagina", parrafo "Ajustes y reinicios": GET /sistema, POST /ajustes y
   // POST /reiniciar. Avisos de temperatura sobre 70 y 80 grados C.
-  var TEL = { SIN_PLAN: 0x01, FRENANDO: 0x02, SIN_ENC_PAN: 0x08, SIN_ENC_TILT: 0x10 };  // = EJ_* (plan.h) y ESTADO_* (protocolo.h)
+  var TEL = { SIN_PLAN: 0x01, FRENANDO: 0x02, SIN_ENC_PAN: 0x08, SIN_ENC_TILT: 0x10, FALLA_DRV_PAN: 0x20, FALLA_DRV_TILT: 0x40, MOTORES_APAGADOS: 0x80 };  // = FLAG_* (plan.h) y ESTADO_* (protocolo.h)
   var sistema = null;  // GET /sistema; null hasta cargarlo y tras pedir un reinicio
   function item(estado, txt, det) {
     var li = document.createElement("li"); li.className = estado;
@@ -609,6 +621,9 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     return [
       b & TEL.SIN_ENC_PAN ? item("mal", "Encoder pan", "no responde: eje apagado, reintentando") : item("ok", "Encoder pan", "responde"),
       b & TEL.SIN_ENC_TILT ? item("mal", "Encoder tilt", "no responde: eje apagado, reintentando") : item("ok", "Encoder tilt", "responde"),
+      b & TEL.FALLA_DRV_PAN ? item("mal", "Driver pan", "nFAULT: sobrecorriente o sobretemperatura, eje apagado") : item("ok", "Driver pan", "sin falla"),
+      b & TEL.FALLA_DRV_TILT ? item("mal", "Driver tilt", "nFAULT: sobrecorriente o sobretemperatura, eje apagado") : item("ok", "Driver tilt", "sin falla"),
+      b & TEL.MOTORES_APAGADOS ? item("ok", "Motores", "apagados: se encienden con el primer plan (nivel 4)") : item("ok", "Motores", "encendidos"),
       b & TEL.SIN_PLAN ? item("ok", "Plan", "todavía no empezó ninguno") :
         b & TEL.FRENANDO ? item("aviso", "Plan", "agotado: frenando") : item("ok", "Plan", "ejecutando")
     ];
@@ -706,7 +721,21 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   function motivoNivel4(m) {
     if (!m || !m.esp_ok) return "sin telemetría reciente de la ESP32";
     if (m.banderas_esp32 & (TEL.SIN_ENC_PAN | TEL.SIN_ENC_TILT)) return "un encoder no responde";
+    if (m.banderas_esp32 & (TEL.FALLA_DRV_PAN | TEL.FALLA_DRV_TILT)) return "un driver está en falla";
     return null;
+  }
+  // Flechas de la velocidad comandada (esp_qd, rad/s): opacidad proporcional a |qd| / QD_MAX.
+  // Pan positivo = izquierda (mirando hacia donde apunta la camara); tilt positivo = arriba.
+  var QD_MAX = 2.0;  // actuador.qd_max (parametros.h)
+  function pintarFlechas() {
+    var v = evento && evento.cuadro && evento.cuadro.esp_qd;
+    var p = v && fin(v[0]) ? v[0] : 0, t = v && fin(v[1]) ? v[1] : 0;
+    function op(x) { return (0.15 + 0.85 * Math.min(1, Math.max(0, x) / QD_MAX)).toFixed(2); }
+    $("f-izq").style.opacity = op(p);
+    $("f-der").style.opacity = op(-p);
+    $("f-arr").style.opacity = op(t);
+    $("f-aba").style.opacity = op(-t);
+    $("f-txt").textContent = v ? "comandado: pan " + p.toFixed(2) + ", tilt " + t.toFixed(2) + " rad/s" : "comandado: -";
   }
   function pintarEsp32() {
     var m = (evento && evento.cuadro) || null, n4 = m && (m.nivel | 0) >= 4;
@@ -721,6 +750,8 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     else if (n4) txt = "nivel 4: la ESP32 sigue el plan de la Pi";
     else if (!m.esp_ok) txt = "la ESP32 no responde";
     else txt = "operando" + (b & (TEL.SIN_ENC_PAN | TEL.SIN_ENC_TILT) ? "; un encoder no responde" : "") +
+               (b & (TEL.FALLA_DRV_PAN | TEL.FALLA_DRV_TILT) ? "; un driver está en falla" : "") +
+               (b & TEL.MOTORES_APAGADOS ? "; motores apagados" : "") +
                (b & TEL.SIN_PLAN ? ", sin plan" : b & TEL.FRENANDO ? ", plan agotado (frenando)" : "");
     $("esp-estado").textContent = txt;
     var motivo = motivoNivel4(m);
@@ -728,6 +759,12 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     $("c-nivel4").disabled = !!motivo || n4;
     $("c-nivel4").title = motivo || "";
     $("c-detener").disabled = !n4;
+    // Cero de vueltas: solo con la ESP32 respondiendo, fuera del nivel 4 y con los motores apagados
+    // (la ESP32 ignora el pedido con los motores encendidos).
+    var motivoCero = !m || !m.esp_ok ? "sin telemetría reciente de la ESP32" : n4 ? "en nivel 4: primero Detener" :
+                     !(b & TEL.MOTORES_APAGADOS) ? "motores encendidos: espera a que se apaguen" : null;
+    $("c-cero").disabled = !!motivoCero;
+    $("c-cero").title = motivoCero || "Pon la torreta a mano cerca de (0, 0) (pan al frente, tilt horizontal) y aprieta";
     $("esp-n4").textContent = n4 ? "Detener reinicia el programa en el nivel de los ajustes; la ESP32 frena sola al quedarse sin plan." :
       motivo ? "Nivel 4 no disponible: " + motivo + "." : "El nivel 4 vale para un solo arranque: tras un corte de luz se vuelve al nivel de los ajustes.";
   }
@@ -746,6 +783,14 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
       accion("/reiniciar", "apagar", "Apagando la Pi: espera a que se apague el LED verde antes de cortar la energía.");
   };
   $("c-detener").onclick = function () { accion("/reiniciar", "programa", "Deteniendo el nivel 4."); };
+  // Cero de vueltas (PROTOCOLO_CERO): la ESP32 elige para cada eje la vuelta del motor que deja la
+  // pose mas cerca de 0. No cambia el cero calibrado (CERO_ENC): corrige el pan cuando se giro mas de
+  // 45 grados con la ESP32 apagada. Basta con que cada eje quede a menos de ~45 grados de su cero.
+  $("c-cero").onclick = function () {
+    if (!confirm("¿La torreta está a mano cerca de (0, 0): pan al frente y tilt horizontal (a menos de ~45°)?")) return;
+    comandoEsp32("cero");
+    $("sis-msg").textContent = "Cero enviado: la pose de los dos ejes debería quedar cerca de 0°.";
+  };
 
   /* ---------- Arranque ---------- */
   armarMenuCapas();

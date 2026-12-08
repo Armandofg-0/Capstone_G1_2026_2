@@ -1,13 +1,16 @@
-// Inversa de la proyección h (ver geometria.h).
-//
-// El rayo del píxel en el marco de la cámara es d = [x; y; 1], con x, y las coordenadas
+// geometria.c: inversa de la proyección h (ver geometria.h). El resto de las geo_* está en
+// codegen/geometria_gen.c (generado).
+
+// Ideas clave: el rayo del píxel en el marco de la cámara es d = [x; y; 1], con x, y las coordenadas
 // normalizadas. Con rotación pura, la dirección del blanco en ese marco es a = d/|d|; después
 // u = R(q) a, con R(q) = R_z(theta_p) R_c R_x(theta_t), y psi sale de las esféricas.
 #include "geometria.h"
 
 #include <math.h>
 
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Funciones:
+// -------------------------------------------------------------
 // Dado un píxel s y la pose q, calcula la dirección psi del blanco vista desde la base. Sirve
 // para arrancar un estimador con la primera detección.
 void geo_inversa(const Geometria *g, const double q[2], const double s[2], double psi[2])

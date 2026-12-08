@@ -23,17 +23,17 @@
 //           de las bobinas del motor.
 // ============================================================
 #include <Arduino.h>
-#include "driver/gpio.h"
-#include "soc/gpio_reg.h"
+#include <driver/gpio.h>   // del núcleo ESP32 de Arduino
+#include <soc/gpio_reg.h>  // del núcleo ESP32 de Arduino
 
 const int PASOS      = 400;
 const int PERIODO_US = 2500;
 const int PULSO_US   = 5;
-const int STEP_PIN[2]  = {26, 17};
-const int DIR_PIN[2]   = {25, 16};
-const int EN_PIN[2]    = {12, 19};
-const int MODE0_PIN[2] = {14, 23};
-const int MODE1_PIN[2] = {27, 18};
+// Motor 1 = pan, motor 2 = tilt (PCB nueva: micropasos fijos a 1/8, nFAULT conectado).
+const int STEP_PIN[2]  = {17, 26};
+const int DIR_PIN[2]   = {16, 25};
+const int EN_PIN[2]    = {18, 13};
+const int FAULT_PIN[2] = {23, 27};   // nFAULT: drenador abierto, activo en bajo
 
 // ============================================================
 // FUNCIONES
@@ -56,22 +56,25 @@ void esperarUsuario()
   while (Serial.available()) Serial.read();
 }
 
-// Imprime lo escrito y lo leído en DIR y en el control MODE0,
-// y avisa si lo escrito no coincide con lo que hay en el pad.
+// Imprime lo escrito y lo leído en DIR y en el control EN, y el nivel de nFAULT;
+// avisa si lo escrito no coincide con lo que hay en el pad.
 void reportar(int j)
 {
   int dirEsc = nivelEscrito(DIR_PIN[j]);
   int dirPin = nivelEnPin(DIR_PIN[j]);
-  int m0Esc  = nivelEscrito(MODE0_PIN[j]);
-  int m0Pin  = nivelEnPin(MODE0_PIN[j]);
+  int enEsc  = nivelEscrito(EN_PIN[j]);
+  int enPin  = nivelEnPin(EN_PIN[j]);
+  int falla  = digitalRead(FAULT_PIN[j]) == LOW;
 
-  Serial.printf("   DIR (GPIO %d): escrito=%d pin=%d | control MODE0 (GPIO %d): escrito=%d pin=%d\n",
-                DIR_PIN[j], dirEsc, dirPin, MODE0_PIN[j], m0Esc, m0Pin);
+  Serial.printf("   DIR (GPIO %d): escrito=%d pin=%d | control EN (GPIO %d): escrito=%d pin=%d | nFAULT (GPIO %d): %s\n",
+                DIR_PIN[j], dirEsc, dirPin, EN_PIN[j], enEsc, enPin, FAULT_PIN[j], falla ? "EN FALLA" : "ok");
 
-  if (m0Esc != m0Pin)
-    Serial.println("   !! El control MODE0 no coincide: la lectura del pad no es confiable");
+  if (enEsc != enPin)
+    Serial.println("   !! El control EN no coincide: la lectura del pad no es confiable");
   else if (dirEsc != dirPin)
     Serial.println("   !! DIR no coincide: algo externo fuerza el pin (corto o pad danado)");
+  if (falla)
+    Serial.println("   !! nFAULT en bajo: el driver esta en sobrecorriente o sobretemperatura");
 }
 
 // Genera n pulsos en STEP del motor j, a velocidad constante.
@@ -129,19 +132,18 @@ void setup()
   delay(500);
 
   for (int j = 0; j < 2; j++) {
-    // Todos los pines de control como salida
-    for (int p : {STEP_PIN[j], DIR_PIN[j], EN_PIN[j], MODE0_PIN[j], MODE1_PIN[j]})
+    // Pines de control como salida; nFAULT como entrada con pull-up
+    for (int p : {STEP_PIN[j], DIR_PIN[j], EN_PIN[j]})
       pinMode(p, OUTPUT);
+    pinMode(FAULT_PIN[j], INPUT_PULLUP);
 
-    // Habilita también la entrada en DIR y MODE0, para poder leer
+    // Habilita también la entrada en DIR y EN, para poder leer
     // el nivel real del pad mientras se usa como salida
     gpio_input_enable((gpio_num_t)DIR_PIN[j]);
-    gpio_input_enable((gpio_num_t)MODE0_PIN[j]);
+    gpio_input_enable((gpio_num_t)EN_PIN[j]);
 
-    // Estado inicial: driver deshabilitado, 1/8 de paso (MODE2 a GND)
+    // Estado inicial: driver deshabilitado (1/8 de paso, fijo en la PCB)
     digitalWrite(EN_PIN[j], HIGH);
-    digitalWrite(MODE0_PIN[j], HIGH);
-    digitalWrite(MODE1_PIN[j], HIGH);
     digitalWrite(STEP_PIN[j], LOW);
     digitalWrite(DIR_PIN[j], LOW);
   }
@@ -152,7 +154,7 @@ void setup()
 
   Serial.println();
   Serial.println("===== Diagnostico DIR =====");
-  Serial.println("Control: MODE0 debe leerse escrito=1 pin=1");
+  Serial.println("Control: EN debe leerse escrito=0 pin=0 (driver habilitado)");
   esperarUsuario();
 }
 

@@ -34,7 +34,7 @@ const int PIN_EN[2] = {18, 13};
 // Conversión a ángulo del eje: sentido, cero (lectura cruda con la torreta en (0, 0)) y relación
 // de transmisión. Mismos valores que Proyecto_completo/esp32/src/config.h.
 const int SIGNO_ENC[2] = {-1, -1};
-const int CERO_ENC[2] = {2454, 2844};
+const int CERO_ENC[2] = {762, 2091};
 const double RELACION[2] = {3.2, 4.0};
 
 const int FREC_I2C = 400000;           // Hz (probar 100000 si hay errores con cables largos)

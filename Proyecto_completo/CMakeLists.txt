@@ -50,7 +50,8 @@ target_include_directories(geometria PUBLIC pi/geometria)
 target_link_libraries(geometria PUBLIC ${MATE})
 
 # 2. Estimacion: EKF con modelo de Singer (generado por codegen/singer.py).
-add_library(estimacion STATIC pi/2_estimacion/ekf.c pi/2_estimacion/codegen/singer_gen.c)
+add_library(estimacion STATIC pi/2_estimacion/ekf.c pi/2_estimacion/seguimiento.c
+    pi/2_estimacion/codegen/singer_gen.c)
 target_include_directories(estimacion PUBLIC pi/2_estimacion pi/2_estimacion/codegen)
 target_link_libraries(estimacion PUBLIC geometria)
 
@@ -136,6 +137,7 @@ endfunction()
 prueba(geometria control estimacion singer esp32_comun)
 prueba(mpc control estimacion singer esp32_comun)
 prueba(ekf_mpc control estimacion singer esp32_comun)
+prueba(seguimiento control estimacion)
 prueba(reloj enlace)
 prueba(raspberry enlace esp32_comun)
 prueba(registrar dashboard)

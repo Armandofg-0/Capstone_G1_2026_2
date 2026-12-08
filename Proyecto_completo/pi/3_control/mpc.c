@@ -1,3 +1,10 @@
+// mpc.c: MPC de la torreta sobre el solver de acados (ver mpc.h, que describe el modelo, el ciclo y
+// el contrato con la ESP32).
+
+// Ideas clave: el punto de entrada es mpc_resolver (al final). Adelanta x0 por la latencia
+// (adelantar_x0) y llama a resolver_desde, que arma la referencia con el blanco predicho, resuelve
+// el QP y, si falla, cae al respaldo (detenerse, recuperacion). Orden del archivo: configuración y
+// ciclo de vida del solver, costo terminal (Riccati), auxiliares de frenado y recorrido, y el ciclo.
 #include "mpc.h"
 #include <math.h>
 #include <string.h>
@@ -16,6 +23,9 @@
 #error "El horizonte del codigo generado no coincide con MPC_HORIZONTE"
 #endif
 
+// ==========================================================================================
+// Configuración y ciclo de vida del solver:
+// -------------------------------------------------------------
 // Valores del informe del proyecto de origen (docs/DISENO.md, "Parámetros por defecto").
 MpcConfig mpc_config_por_defecto(void)
 {
@@ -64,7 +74,7 @@ MpcConfig mpc_config_por_defecto(void)
     c.qp_tol = 1e-4;
     return c;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Aplica al solver las opciones del QP (HPIPM) de MpcConfig, que difieren de las del
 // código generado (modo, condensación, arranque en caliente, tope de iteraciones y tolerancia).
 // Así se cambian sin regenerar el solver.
@@ -116,7 +126,7 @@ static int opciones_qp(MPC_solver_capsule *c, const MpcConfig *p)
     return 1;
 }
 static void riccati(double Ts, const double Qq[4], double eps, double Wu, double P[16]); // más abajo
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Crea el solver de acados, le aplica las opciones del QP, fija las cotas de estado y entrada y
 // calcula el peso terminal P (una sola vez).
 // Devuelve 1 si todo salió bien, 0 si no se pudo crear o si el periodo no es el del solver generado.
@@ -186,7 +196,7 @@ int mpc_iniciar(Mpc *n, const MpcConfig *m)
     ocp_nlp_cost_model_set(cfg, dims, in, N, "W", n->P);
     return 1;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Libera la memoria del solver de acados. Se puede llamar más de una vez sin problema.
 // La "cápsula" es la estructura que genera acados para guardar todo el solver (configuración,
 // dimensiones, datos del problema y memoria de trabajo). Se libera en dos pasos: primero su
@@ -199,14 +209,16 @@ void mpc_liberar(Mpc *n)
         n->capsula = NULL; // evita liberarla dos veces
     }
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Olvida la solución anterior: el próximo ciclo arranca desde la referencia (reenganche),
 // en vez de usar la solución previa como punto de partida.
 void mpc_reiniciar(Mpc *n)
 {
     n->hay_solucion = 0; // sin solución previa válida
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Costo terminal (Riccati):
+// -------------------------------------------------------------
 // Costo terminal: DARE del doble integrador de dos ejes, A = [I T I; 0 I], B = [T^2/2 I; T I],
 // con Q = blkdiag(Qq, eps I) y R = W_u I. Iteracion en forma de Joseph,
 //   K = (R + B^TPB)^-1 B^TPA,  P' = (A - BK)^T P (A - BK) + Q + K^T R K,
@@ -297,13 +309,15 @@ static void riccati(double Ts, const double Qq[4], double eps, double Wu, double
             break;
     }
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Funciones auxiliares (frenado, recorrido y recuperación):
+// -------------------------------------------------------------
 // Limita la variable arbitraria "v" al rango [lo, hi].
 static double recortar(double v, double lo, double hi)
 {
     return v < lo ? lo : (v > hi ? hi : v);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Cuánto avanza un eje desde (q, v) frenando con deceleración a lo más a por paso (u = -v/Ts
 // recortada a +-a), hasta detenerse: la posición en que queda.
 static double posicion_de_parada(double q, double v, double a, double Ts)
@@ -315,7 +329,7 @@ static double posicion_de_parada(double q, double v, double a, double Ts)
     }
     return q;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Deceleracion del frenado suave: cfg.frenado * u_max, o u_max si frenado no esta en (0, 1]. La
 // usan el plan sin blanco y la ley de fin de plan del actuador (contrato en mpc.h), que la ESP32
 // debe aplicar con el mismo valor.
@@ -323,7 +337,7 @@ static double aceleracion_de_frenado(const MpcConfig *c)
 {
     return (c->frenado > 0.0 && c->frenado <= 1.0 ? c->frenado : 1.0) * c->u_max;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Plan de detencion sin blanco: frenar con cfg.frenado * u_max. Antes se anulaba la velocidad en
 // un solo cuadro (hasta u_max): cada perdida breve del blanco (un reinicio del estimador) era un
 // para-arranca brusco. Se frena mas fuerte solo si hace falta para detenerse antes del tope hacia
@@ -367,7 +381,7 @@ static void detenerse(Mpc *n, const double x0[4], double U[][2])
     }
     n->hay_solucion = 0; // no es una solución del MPC: no sirve como arranque
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Lleva un ángulo de referencia al recorrido [lo, hi] del eje y anula su velocidad fuera de él.
 // Más allá la referencia es inalcanzable: perseguirla con el eje en el tope daba un plan que
 // invertía la velocidad en cada paso (el eje vibraba en el límite). Para la elevación, además,
@@ -379,13 +393,13 @@ static void saturar_referencia(double *ang, double *vel, double lo, double hi)
         *vel = 0.0; // y se frena
     }
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Distancia de un ángulo al recorrido [lo, hi] (0 si está dentro).
 static double distancia_al_recorrido(double a, double lo, double hi)
 {
     return a < lo ? lo - a : (a > hi ? a - hi : 0.0);
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Vuelta (múltiplo de 2 pi) que se suma al azimut lam para el pan, que está en q. Por defecto, la
 // más cercana a q (para que q - lam no salte 2 pi). Pero si esa queda fuera del recorrido y otra
 // vuelta deja al blanco más cerca del recorrido por más de "margen", se toma esa: el blanco en
@@ -407,7 +421,7 @@ static double vuelta_del_pan(double lam, double q, double lo, double hi, double 
     }
     return v;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // ¿Puede el eje j, desde (q, v), cumplir sus cotas en las etapas 1..N? Se prueba frenando a fondo
 // (u = -v/Ts recortada a +-u_max): es lo que menos se aleja en el sentido del movimiento y lo que
 // antes baja |v|, así que si frenando no se cumplen, no hay forma (con q dentro del recorrido;
@@ -439,7 +453,7 @@ static int eje_factible(const MpcConfig *c, int j, double q, double v)
     }
     return 0;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Trayectoria de recuperación desde x0 con |u| <= u_max: cada eje frena y, si está fuera de su
 // recorrido, vuelve a él (a lo más a q_dot_max, sin pasarse del borde en un paso).
 static void recuperacion(const MpcConfig *c, const double x0[4], double X[N + 1][4], double U[N][2])
@@ -460,7 +474,9 @@ static void recuperacion(const MpcConfig *c, const double x0[4], double X[N + 1]
             X[i + 1][2 + j] = v + Ts * u;
         }
 }
-//---------------------------------------------------------------------------
+// ==========================================================================================
+// Ciclo del MPC:
+// -------------------------------------------------------------
 // Un ciclo del MPC desde el estado x0 en el instante t_a en que empieza a valer el plan (ya
 // adelantado por la latencia, ver mpc_resolver): arma la referencia con la predicción del blanco,
 // resuelve el QP y devuelve en U las aceleraciones del horizonte.
@@ -658,7 +674,7 @@ static int resolver_desde(Mpc *n, const MpcBlanco *blanco, double t_a, const dou
     }
     return estado;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Lleva x0, medido en t_a, hasta t_fin con lo que el actuador ejecuta en ese intervalo de los
 // planes ya enviados, con la misma regla que la ESP32 (contrato en mpc.h), suponiendo que todos
 // llegan a tiempo:
@@ -710,7 +726,7 @@ static void adelantar_x0(const Mpc *n, double t_a, double t_fin, const double x0
         s = fin;
     }
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Un ciclo: compensa la latencia del actuador (el plan vale desde t_p = t_a + latencia, y x0 se
 // adelanta hasta t_p con lo que ya se envió), resuelve y recuerda el plan enviado.
 int mpc_resolver(Mpc *n, const MpcBlanco *blanco, double t_a, const double x0[4], double U[][2])
@@ -735,7 +751,7 @@ int mpc_resolver(Mpc *n, const MpcBlanco *blanco, double t_a, const double x0[4]
     memcpy(n->hist_U[h], U, sizeof(n->hist_U[h]));
     return estado;
 }
-//---------------------------------------------------------------------------
+// -------------------------------------------------------------
 // Rumbo predicho del blanco en cada nodo del horizonte (para dibujarlo en el dashboard).
 int mpc_horizonte_rumbo(const Mpc *n, double r[][2])
 {
