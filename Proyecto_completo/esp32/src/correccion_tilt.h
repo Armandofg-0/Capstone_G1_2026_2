@@ -5,7 +5,7 @@
 // motor está el imán (la lectura cruda raw, 0-4095), así que se repite igual en cada vuelta: es un
 // error periódico, y se puede restar con una tabla en función de raw.
 //
-// Cómo se obtuvo la tabla (pruebas/Debug/Barrido_Encoders/generar_correccion.py):
+// Cómo se obtuvo la tabla:
 //   1. Se movió el tilt a velocidad baja y constante, y se comparó el encoder con la posición que
 //      dan los pasos del motor (que avanza de forma lineal). La diferencia es el error del encoder.
 //      Esto supone que el motor no pierde pasos durante la prueba.

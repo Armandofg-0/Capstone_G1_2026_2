@@ -63,6 +63,13 @@ va arriba dentro de cada sección. El código no cita este archivo: los comentar
 
 ## Compromisos
 
+- **2026-12-09: `pruebas/` simplificada.** Seis pruebas numeradas en orden de puesta en marcha, cada
+  una con su README, todas sketches de Arduino salvo `6_Grabar_nivel4`. Se retiraron los bancos
+  grandes con captura y `analizar.py` (Barrido_Encoders, Calibracion_PI, Suavidad_Pasos y el banco
+  PlatformIO de Test_movimiento) y `generar_correccion.py`; quedan en el historial de git. Los
+  sketches usan ahora `RELACION` {4,0; 3,2} y `CERO_ENC` {2198; 3609} (los viejos tenían los
+  valores de antes del 2026-12-07). La prueba manual del detector del láser con capturas pasó de
+  `tests/detector_laser` a `pruebas/7_Detector_laser`: `tests/` queda solo con lo que corre `ctest`.
 - **2026-12-09: Perfil general (KCF + FHOG).** El usuario elige el blanco con un recuadro en el
   dashboard. Al perderlo: ventana anclada a la predicción del EKF y, tras `perdidos_ampliar`
   cuadros, búsqueda en grilla con el mismo filtro congelado (no un segundo modelo de apariencia).

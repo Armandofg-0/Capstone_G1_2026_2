@@ -1,10 +1,7 @@
 build/
 __pycache__/
 esp32/.pio/
+# Los crea el programa en la Raspberry
+config/ajustes.ini*
+config/arranque_nivel4
 
-# Archivos intermedios de LaTeX (se deja solo el .tex y el .pdf)
-*.aux
-*.log
-*.out
-*.toc
-*.synctex.gz

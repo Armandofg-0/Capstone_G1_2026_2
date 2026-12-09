@@ -20,10 +20,10 @@ cámara → 1_percepcion → 2_estimacion → 3_control → 4_torreta ═UART═
 | `pi/4_torreta/` | Reloj de la ESP32, UART y EKF → MPC → trama del plan |
 | `pi/5_dashboard/` | Servidor web y página |
 | `pi/geometria/` | Proyección cámara-torreta (la usan 2 y 3) |
-| `esp32/` | Firmware (PlatformIO): ejecuta los planes y reporta el estado |
-| `config/` | `parametros.ini` (todo lo ajustable), `cvproj.txt` y el servicio de systemd |
+| [`esp32/`](esp32/) | Firmware (PlatformIO): ejecuta los planes y reporta el estado |
+| [`config/`](config/) | `parametros.ini` (todo lo ajustable), `cvproj.txt` y el servicio de systemd |
 | `LOG.md` | Único registro de aprendizajes, compromisos e ideas pendientes |
-| `tests/` | Pruebas |
+| [`tests/`](tests/) | Pruebas automáticas del código en el PC (`ctest`) |
 
 Las carpetas `codegen/` tienen código generado (no se edita a mano) y el script que lo genera.
 

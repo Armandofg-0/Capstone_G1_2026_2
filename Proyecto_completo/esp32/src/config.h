@@ -34,14 +34,14 @@ static const int PIN_FAULT[2] = {23, 27};
 // Ejes: sentido, cero del encoder (cuentas del motor), micropasos y relación de transmisión:
 static const int SIGNO_DIR[2] = {-1, -1};
 static const int SIGNO_ENC[2] = {-1, -1};
-// Tilt recalibrado el 2026-12-07 (pruebas/Debug/Test_movimiento, modo manual, de corrido entre los
+// Tilt recalibrado el 2026-12-07 (girando el eje a mano y leyendo el encoder, de corrido entre los
 // topes): con 2091 la horizontal leía 1,236 rad. 3609 = 2091 - 2578 + 4096 deja q = 0 en la horizontal
 // (la vuelta la absorbe vuelta_inicial). Pan recalibrado el mismo día: con 762 el frente leía
 // -0,69 rad; 2198 = 762 + 1436 deja q = 0 mirando al frente.
 static const int CERO_ENC[2] = {2198, 3609};
 #define MICROPASOS 8 // fijo a 1/8 de paso en la PCB: no se configura por software
 // Pan 4,0 y tilt 3,2, como el diseño original de jjrobots (M1_REDUCTION 4, M2_REDUCTION 3.2; en la
-// PCB M1 = pan). Medidas el 2026-12-07 girando cada eje a mano con pruebas/Debug/Test_movimiento:
+// PCB M1 = pan). Medidas el 2026-12-07 girando cada eje a mano y leyendo el encoder:
 // pan 0,9946 vueltas del motor por 90 grados (3,98); tilt: la cámara medía 1,25 veces el encoder
 // con 4,0. Hasta ese día estaban al revés ({3.2, 4.0}).
 static const double RELACION[2] = {4.0, 3.2}; // relación dadas las poleas impresas
@@ -65,7 +65,7 @@ static const double RELACION[2] = {4.0, 3.2}; // relación dadas las poleas impr
 #define A_FRENADO U_MAX
 // Corrección desde el encoder (PI sobre el error filtrado, ver ciclo_eje en main.cpp):
 #define TAU_CORRECCION 0.05 // constante de tiempo del filtro pasabajos del error (s)
-// Calibradas con pruebas/Debug/Calibracion_PI (pan, 2026-12-07): KI = 5 baja el costo a ~0.78 del
+// Calibradas con un banco de ensayos del PI (pan, 2026-12-07): KI = 5 baja el costo a ~0.78 del
 // de sin PI (KI = 2: ~0.84). Más KI sigue bajando el costo (KI = 20: ~0.61) pero con el eje
 // quieto el integrador corrige la cuantización del encoder con micropasos de ida y vuelta
 // (KI = 10: ~27 pasos/s, que se oyen como clicks; KI = 5: ~4/s).

@@ -12,7 +12,7 @@ Esta carpeta contiene la etapa de percepción de la torreta: en cada cuadro de l
   - Para no engancharse con algo del fondo, cada ventana se prueba dos veces, el `update()` siguiente del KCF debe confirmarlo, y el supervisor del EKF exige varias detecciones seguidas.
 
   Sus parámetros están en la sección `[kcf]` de `parametros.ini`.
-- **kcftracker.cpp / .hpp** es el seguidor KCF (Kernelized Correlation Filter): aprende la apariencia del objeto y, en cada cuadro, lo busca en una ventana alrededor de la última posición usando la FFT. Mide su confianza con el PSR del pico y no aprende mientras está perdido. Se lee junto a `pruebas/Raspberry/seguidores/KCF.pdf`.
+- **kcftracker.cpp / .hpp** es el seguidor KCF (Kernelized Correlation Filter): aprende la apariencia del objeto y, en cada cuadro, lo busca en una ventana alrededor de la última posición usando la FFT. Mide su confianza con el PSR del pico y no aprende mientras está perdido.
 - **fhog.cpp / .hpp** calcula las características FHOG (31 canales por celda de 4x4 px) que usa el KCF para describir el objeto. Licencia BSD de OpenCV (`LICENSE_fhog`).
 
 ## Pruebas
