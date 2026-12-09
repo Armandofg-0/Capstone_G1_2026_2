@@ -12,6 +12,13 @@
 //      quedó el pico (el PSR cae rápido si la ventana está corrida, pero el pico ya ubica el blanco).
 //   4. Re-enganche: la mejor ventana que pasa el criterio del KCF mueve la caja ahí (ANCLADO), y
 //      recién el update() del cuadro siguiente lo confirma y entrega medición.
+// Colores: al elegir se anotan los colores del centro del recuadro que casi no están en su
+// entorno (los distintivos). Una caja (la de update() o un candidato de la grilla) se acepta
+// solo si su centro comparte con ellos (intersección de histogramas) parecidoMin de lo que
+// pesaban al elegir. Recordemos: el
+// PSR solo no distingue un movimiento rápido del blanco que se va y deja el fondo (ambos caen a
+// ~0,3 de la referencia); los colores sí. Un blanco sin colores distintivos no se verifica, y
+// usa un psr_caida más alto (psrCaidaSinColores).
 // Tres filtros contra un re-enganche falso: la doble prueba, la confirmación por update() y,
 // fuera de aquí, las `confirmar` detecciones seguidas del supervisor (seguimiento.h).
 // No se rinde: busca hasta re-engancharse o hasta que se elija otro blanco.
@@ -39,6 +46,7 @@ struct ParametrosGeneral
     float scaleStep = 1.02f;         // scale_step: paso multiescala (1 la desactiva)
     float psrMin = 5.0f;             // psr_min: piso absoluto del PSR
     float psrCaida = 0.32f;          // psr_caida: perdido si PSR < esto * su referencia
+    float psrCaidaSinColores = 0.4f; // psr_caida_sin_colores: lo mismo, si no se verifican colores
     // Re-enganche
     int perdidosAmpliar = 10;        // perdidos_ampliar: cuadros anclado antes de buscar en grilla
     int ventanasPorCuadro = 2;       // ventanas_por_cuadro: de la grilla, por cuadro (2 probar c/u)
@@ -47,6 +55,9 @@ struct ParametrosGeneral
     // que psr_caida: lejos de donde se esperaba el blanco, un objeto parecido da ~0,6 y el blanco
     // ~1). 0 lo desactiva (queda solo el criterio del KCF).
     float psrReenganche = 0.75f;
+    // parecido_min: la caja se acepta solo si comparte al menos esto de los colores distintivos
+    // del blanco elegido (ver Colores, arriba). 0 lo desactiva.
+    float parecidoMin = 0.3f;
 };
 // -------------------------------------------------------------
 // Resultado de un cuadro:
@@ -75,7 +86,8 @@ public:
     // Sigue el blanco en un cuadro BGR (no se modifica)
     DeteccionGeneral procesar(const cv::Mat &bgr);
     EstadoGeneral estado() const { return estado_; }
-    // "SIN_SELECCION", "KCF psr 12.3", "PERDIDO 7" o "BUSCANDO 42" (para estado_perfil)
+    // "SIN_SELECCION", "KCF psr 12.3 c 0.95", "PERDIDO 7" o "BUSCANDO 42" (para estado_perfil;
+    // c: parecido de colores, sin él si el blanco no tiene colores distintivos)
     const char *textoEstado() const { return texto_; }
 
 private:
@@ -84,6 +96,8 @@ private:
     void anclar(cv::Point2f c);
     void barrer(const cv::Mat &bgr, cv::Point2f ancla);
     void armarGrilla(const cv::Mat &bgr, cv::Point2f ancla);
+    void aprenderColores(const cv::Mat &bgr, const cv::Rect &caja);
+    float parecido(const cv::Mat &bgr, const cv::Rect_<float> &caja) const;
     void escribirTexto();
 
     // -------------------------------------------------------------
@@ -96,6 +110,11 @@ private:
     cv::Point2f ultima_;             // última posición confiable (px)
     int perdidos_ = 0;               // cuadros seguidos perdido
     bool candidato_ = false;         // la grilla movió la caja: el próximo update() no se ancla
+    cv::Mat cuadroElegido_;          // copia del cuadro de la selección, hasta el próximo procesar()
+    // Colores del blanco elegido
+    std::vector<float> colores_;     // histograma del centro al elegir, solo casillas distintivas
+    float cubreElegido_ = 0;         // su suma; 0: sin verificar
+    float parecido_ = 0;             // último parecido medido (para estado_perfil)
     // Grilla de la búsqueda amplia
     std::vector<cv::Point2f> grilla_;
     size_t siguiente_ = 0;           // próxima ventana a probar (circular)

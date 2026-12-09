@@ -74,3 +74,5 @@ autoCuadrosConfirmar
 25
 autoSegundosEntreCambios
 5
+cdnOffGananciaMax
+2

@@ -5,6 +5,66 @@ va arriba dentro de cada sección. El código no cita este archivo: los comentar
 
 ## Aprendizajes
 
+- **2026-12-09: Láser: con la sala iluminada el denoise de color borraba el halo rojo.** Con luz el
+  autoajuste baja la cámara a ~6600 µs y ganancia 1 (con 10000 µs y 8, la exposición validada en
+  penumbra, todo queda quemado). El láser sobre el papel queda en 2x2 px, contraste 55 a 75 y gris
+  (R, G y B suben igual): `--denoise auto` le borra el color a un punto tan chico, sin halo no pasa de
+  ~58 puntos (mínimo 63) y se detectaba en 1 de 179 cuadros. Con `--denoise cdn_off` el halo vuelve
+  (8 a 52 píxeles rojos) y se detecta con 80 a 100 puntos: 90 de 239 cuadros en vivo, ninguno fuera
+  del punto. Para no tocar lo validado, el autoajuste apaga el denoise de color solo con ganancia
+  hasta `cdnOffGananciaMax` (2, en cvproj.txt; 0 = nunca): en penumbra (ganancia 8) la cámara queda
+  igual que antes, donde el ruido de color sí podría inventar halos. Visto de paso (ya pasaba con
+  `--denoise auto`, ~1 cuadro de 180): una pareja de manchas sobre el reflejo de una lámpara en el
+  borde izquierdo gana con el bono de pareja sin tener halo.
+- **2026-12-09: General: los colores separan "se movió rápido" de "se fue y quedó el fondo".** Al
+  elegir se anotan los colores del centro del recuadro que casi no están en su entorno (histograma
+  HSV: 18 tonos x 3 saturaciones + 4 grises); una caja se acepta solo si su centro comparte
+  `parecido_min` (0,30) de ellos. Va como veto en `KCFTracker::update()` (`verificar`), antes de
+  mover y entrenar, así el modelo no aprende el fondo, y también filtra los candidatos de la grilla.
+  Primero probé "fracción del centro con colores distintivos" con 2 saturaciones: la piel cae en las
+  casillas del rojo poco saturado y el seguidor se enganchaba a la mano al reaparecer el avión. Con 3
+  saturaciones e intersección de histogramas (cada casilla cuenta a lo más lo que pesaba al elegir)
+  quedó: avión ≥ 0,4 en el 95 % de los cuadros; fondo y mano ≤ 0,21. Con `psr_caida` 0,25: 597/598 y
+  474/532 bien, 0 falsos en las dos grabaciones (antes, el mejor umbral solo daba 299/598 o 211
+  falsos). Un blanco sin colores distintivos (cubren < 15 % del centro) no se verifica y usa
+  `psr_caida_sin_colores` 0,40. Costo: no se nota frente al ruido de medición (~3 a 5 ms en el PC).
+- **2026-12-09: General: el blanco se perdía apenas elegido (primera prueba en la Pi).** `main.cpp`
+  elige y procesa el mismo cuadro; el KCF contra su propia imagen da PSR ~5000 (lo normal en la
+  cámara: 100 a 250) y ese primer PSR era la referencia, así que el cuadro siguiente caía bajo
+  `psr_caida` y quedaba perdido para siempre, en búsqueda amplia. Los tests no lo veían porque
+  procesaban desde el cuadro siguiente. Ahora `SeguidorGeneral` se salta el procesar() si recibe
+  el mismo cuadro de la selección (test `seleccion_y_proceso_en_el_mismo_cuadro`). Ojo: el ruido
+  de `video_sintetico.h` sale de un generador compartido, así que el orden de los tests cambia sus
+  cuadros y `sale_y_vuelve_opuesto` es sensible a eso.
+- **2026-12-09: General: la búsqueda amplia no cabe en 20 ms en la Pi.** En el PC cuesta ~10 ms por
+  cuadro (7 detecciones: update con 3 escalas + 2 ventanas x 2 pruebas); en la Pi, 3 a 5 veces más.
+  La cámara se lee en orden desde el pipe de rpicam-vid: un cuadro lento atrasa los siguientes, y
+  el video se traba. Palancas: `ventanas_por_cuadro` 1 y `scale_step` 1. Falta medirlo en la Pi.
+  Medido: siguiendo 13 ms, buscando 23,5 ms (2 ventanas) y 24 cuadros de cámara perdidos en 20 s.
+  `ventanas_por_cuadro` = 1 no retrasa el re-enganche en la grabación; `scale_step` = 1 sí empeora
+  (el avión pasó de ~160 a ~90 px).
+- **2026-12-09: General: los umbrales del PSR sintéticos no sirven con la cámara.** Repetido sobre
+  una grabación real (el avión rojo da la verdad de terreno): un blanco grande (~160 px, ventana
+  512x394) aprende su entorno, y al reaparecer en otro lugar da 0,17 a 0,38 de la referencia (en
+  los tests, ~1); el fondo da hasta 0,15. Con `psr_reenganche` 0,75 nunca se re-enganchaba: 0,30
+  (re-engancha en ~4 s, sin falsos). En un movimiento rápido el PSR cae a ~0,28 y `psr_caida` 0,32
+  lo daba por perdido: 0,25 no lo pierde, pero falta probar que siga detectando oclusiones.
+  Segunda grabación (el avión pasa junto a la marca negra de la pizarra y sale): con 0,25 (y con
+  0,32) el KCF se queda en el fondo con PSR normal (211 de 532 cuadros falsos); con 0,40, 7. Un
+  movimiento rápido y "se fue y quedó el fondo" bajan el PSR igual (~0,3): ningún umbral sirve para
+  las dos grabaciones. Queda 0,40 (enganchar el fondo es peor que perder el blanco). Lo resolvió
+  la verificación de colores (entrada de arriba).
+- **2026-12-09: Avión: con la exposición del láser el rojo se ve magenta.** El perfil avion usa
+  `vivo.shutter`/`vivo.ganancia` (10000 µs, 8, pensados para el láser en penumbra): en el lab con
+  luz la imagen queda sobreexpuesta y, contra los focos, el avión cae a tono 162..175 y saturación
+  ~100. Con `tono_min` 172 se perdía 1 de cada 6 cuadros; con 162 y `tono_max` 4 se detecta en
+  722/749 (simulado) y 95 % en vivo, a ~4 ms por cuadro. La mano llega a tono +4 y saturación ~124:
+  por eso `saturacion_min` queda en 120. El palo también es rojo: corre el centroide ~8 px. Si
+  hace falta más margen, la palanca es una exposición propia del perfil avion (sin tocar la del
+  láser).
+  Lejos (unos metros) el avión ocupa 56 a 320 px y `area_min_milesimas` 1 (307 px) lo descartaba
+  (23/299 cuadros): con 0,1 (31 px), 279/299 simulado y 100 % en vivo. El área mínima no es lo que
+  protege de la mano (da manchas de hasta ~1100 px): lo hace la elección por cercanía.
 - **2026-12-09: KCF: el PSR cae rápido si la ventana está corrida.** La ventana coseno lo baja de
   ~120 a ~5 con 25 px de desvío diagonal, pero el pico ya ubica el blanco a menos de 2 px. Por eso
   la búsqueda amplia prueba cada ventana dos veces: en la grilla y re-centrada en el pico.

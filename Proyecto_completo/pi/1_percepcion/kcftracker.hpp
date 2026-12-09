@@ -43,6 +43,7 @@
 #pragma once
 
 #include <opencv2/core.hpp>
+#include <functional>
 #include <vector>
 
 class KCFTracker
@@ -128,6 +129,11 @@ public:
     // verdad detecta oclusiones, porque la escala absoluta del PSR depende de la escena.
     // 0 lo desactiva.
     float psr_drop_ratio;
+
+    // Veto opcional de quien usa el seguidor: update() lo llama con la caja nueva (px de
+    // imagen, sin recortar) cuando el PSR ya la aceptó, antes de moverla y de entrenar. Si
+    // devuelve false, el cuadro cuenta como perdido y no se toca nada. Vacío, no se usa.
+    std::function<bool(const cv::Rect_<float> &)> verificar;
 
 private:
     // Resultado de buscar el blanco en un parche.

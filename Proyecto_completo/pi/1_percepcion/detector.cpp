@@ -460,7 +460,7 @@ void DetectorLaser::pedirExposicion(double exposicion, const char *motivo)
     if (picoContraste_ > 0) picoContraste_ = (float)min(picoContraste_ * escala, 255.0);
     fondo_ = -1;
 
-    exposicion_ = {shutter, ganancia, motivo};
+    exposicion_ = {shutter, ganancia, ganancia > p.cdnOffGananciaMax, motivo};
     cambioPendiente_ = true;
     cuadrosPidiendoCambio_ = 0;
     cuadrosDesdeCambio_ = 0;
@@ -534,6 +534,7 @@ static std::vector<std::pair<const char *, int *>> tabla(Parametros &p)
         {"autoShutterMax", &p.autoShutterMax},
         {"autoCuadrosConfirmar", &p.autoCuadrosConfirmar},
         {"autoSegundosEntreCambios", &p.autoSegundosEntreCambios},
+        {"cdnOffGananciaMax", &p.cdnOffGananciaMax},
     };
 }
 // -------------------------------------------------------------

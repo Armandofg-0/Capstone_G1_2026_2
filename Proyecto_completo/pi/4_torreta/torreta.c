@@ -276,7 +276,7 @@ int torreta_puerta(const Torreta *t, double t_captura, double sigma, double s[2]
     const double t_m = reloj_a_esp32(&t->reloj, t_captura);
     double q[2];
     pose_en(t, t_m, q);
-    return ekf_puerta_imagen(&t->seg.ekf, &t->mpc.cfg.geo, q, t_m, sigma, s, S);
+    return ekf_umbral_imagen(&t->seg.ekf, &t->mpc.cfg.geo, q, t_m, sigma, s, S);
 }
 // -------------------------------------------------------------
 // Un cuadro de la cámara.

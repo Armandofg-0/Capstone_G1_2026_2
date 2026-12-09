@@ -44,6 +44,7 @@ struct Exposicion
 {
     int shutter = 0;            // µs
     double ganancia = 1.0;      // ganancia analógica
+    bool denoiseColor = true;   // false: --denoise cdn_off (ver cdnOffGananciaMax)
     const char *motivo = "";    // por qué la pide el autoajuste (para el registro)
 };
 // ==========================================================================================
@@ -186,6 +187,11 @@ struct Parametros
     int autoShutterMax = 20000;
     int autoCuadrosConfirmar = 25;   // cuadros seguidos fuera de rango antes de cambiar la cámara
     int autoSegundosEntreCambios = 5; // separación mínima entre dos cambios de la cámara (s)
+    // Con ganancia hasta esta, el autoajuste pide la cámara sin denoise de color (0: nunca).
+    // Recordemos: con la sala iluminada la ganancia baja a 1 y el láser lejano queda en 2x2 px;
+    // el denoise de color le borra el halo rojo y sin halo no alcanza el puntaje. Con ganancia
+    // alta (escena oscura) se deja: ahí el ruido de color podría inventar halos.
+    int cdnOffGananciaMax = 2;
 
     void leerArchivo(const std::string &ruta);      // los que no aparecen quedan como están
     void escribirArchivo(const std::string &ruta) const;

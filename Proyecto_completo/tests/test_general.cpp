@@ -63,6 +63,25 @@ static void sigue_movimiento_suave(void)
     CHECK(std::strncmp(s.textoEstado(), "KCF psr", 7) == 0);
 }
 
+// Como main.cpp: se elige sobre el cuadro y ese mismo cuadro se procesa. El modelo contra su propia
+// imagen da un PSR ~30 veces el normal: si fuera la referencia, el cuadro siguiente quedaría perdido.
+static void seleccion_y_proceso_en_el_mismo_cuadro(void)
+{
+    const cv::Mat f = fondo_sintetico(1), obj = objeto_sintetico(LADO, 2);
+    const cv::Point2f c(200, 240);
+    SeguidorGeneral s;
+    s.fijarParametros(parametros());
+    const cv::Mat primero = componer(f, obj, c);
+    CHECK(s.seleccionar(caja_en(c, LADO), primero));
+    s.procesar(primero);
+    for (int k = 0; k < 20; ++k) {
+        const DeteccionGeneral d = s.procesar(componer(f, obj, c));
+        CHECK(d.hay);
+        CHECK(error_px(d, c) < 3);
+    }
+    CHECK(s.estado() == EstadoGeneral::Siguiendo);
+}
+
 static void oclusion_quieto(void)
 {
     const cv::Mat f = fondo_sintetico(1), obj = objeto_sintetico(LADO, 2);
@@ -230,6 +249,35 @@ static void no_engancha_con_parecido(void)
     CHECK(falsos == 0);
 }
 
+// El blanco se va y en su lugar queda su misma forma con otros colores (los canales permutados):
+// el KCF (FHOG, gradientes) no ve la diferencia, como con el fondo de contraste que el PSR no
+// distingue de un movimiento rápido. Solo los colores lo dan por perdido. Con parecido_min = 0 lo
+// seguiría, lo que muestra que la escena sí engaña al KCF.
+// (Semilla 3: el tablero de la 2 tiene casillas cuyo color permutado se parece al original.)
+static int cuadros_sobre_el_impostor(float parecidoMin)
+{
+    const cv::Mat f = fondo_sintetico(1), obj = objeto_sintetico(LADO, 3);
+    cv::Mat impostor(obj.size(), obj.type());
+    const int de_a[] = {0, 1, 1, 2, 2, 0};
+    cv::mixChannels(&obj, 1, &impostor, 1, de_a, 3);
+    const cv::Point2f c(300, 240);
+    ParametrosGeneral p = parametros();
+    p.parecidoMin = parecidoMin;
+    SeguidorGeneral s;
+    s.fijarParametros(p);
+    CHECK(s.seleccionar(caja_en(c, LADO), componer(f, obj, c)));
+    for (int k = 0; k < 20; ++k) CHECK(s.procesar(componer(f, obj, c)).hay);
+    int siguiendo = 0;
+    for (int k = 0; k < 30; ++k)
+        if (s.procesar(componer(f, impostor, c)).hay) siguiendo++;
+    return siguiendo;
+}
+static void colores_descartan_el_impostor(void)
+{
+    CHECK(cuadros_sobre_el_impostor(0) == 30);
+    CHECK(cuadros_sobre_el_impostor(0.3f) == 0);
+}
+
 int main(void)
 {
     PRUEBA(grilla_con_blanco_grande);
@@ -243,5 +291,8 @@ int main(void)
     PRUEBA(nueva_seleccion);
     PRUEBA(seleccion_en_borde);
     PRUEBA(prediccion_fuera_de_cuadro);
+    // Al final: el ruido de los cuadros sale de un generador compartido, y antes cambiaría el de las demás.
+    PRUEBA(seleccion_y_proceso_en_el_mismo_cuadro);
+    PRUEBA(colores_descartan_el_impostor);
     FIN_PRUEBAS();
 }

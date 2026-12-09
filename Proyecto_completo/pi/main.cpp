@@ -644,17 +644,20 @@ bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Conf
         ini_leer_float(&ini, "kcf.scale_step", &g.scaleStep);
         ini_leer_float(&ini, "kcf.psr_min", &g.psrMin);
         ini_leer_float(&ini, "kcf.psr_caida", &g.psrCaida);
+        ini_leer_float(&ini, "kcf.psr_caida_sin_colores", &g.psrCaidaSinColores);
         ini_leer_int(&ini, "kcf.perdidos_ampliar", &g.perdidosAmpliar);
         ini_leer_int(&ini, "kcf.ventanas_por_cuadro", &g.ventanasPorCuadro);
         ini_leer_float(&ini, "kcf.paso_frac", &g.pasoFrac);
         ini_leer_float(&ini, "kcf.psr_reenganche", &g.psrReenganche);
+        ini_leer_float(&ini, "kcf.parecido_min", &g.parecidoMin);
         if (!(g.interpFactor > 0 && g.interpFactor <= 1) || !(g.padding > 1) || g.templateSize < 16
             || !(g.scaleStep >= 1) || !(g.psrMin > 0) || !(g.psrCaida >= 0 && g.psrCaida < 1)
+            || !(g.psrCaidaSinColores >= 0 && g.psrCaidaSinColores < 1)
             || g.perdidosAmpliar < 1 || g.ventanasPorCuadro < 1 || !(g.pasoFrac > 0 && g.pasoFrac <= 1)
-            || !(g.psrReenganche >= 0 && g.psrReenganche <= 1)) {
+            || !(g.psrReenganche >= 0 && g.psrReenganche <= 1) || !(g.parecidoMin >= 0 && g.parecidoMin <= 1)) {
             std::fprintf(stderr, "torreta: kcf: interp_factor en (0, 1], padding > 1, template_size >= 16,"
-                                 " scale_step >= 1, psr_min > 0, psr_caida en [0, 1), perdidos_ampliar y"
-                                 " ventanas_por_cuadro >= 1, paso_frac en (0, 1] y psr_reenganche en [0, 1]\n");
+                                 " scale_step >= 1, psr_min > 0, psr_caida y psr_caida_sin_colores en [0, 1), perdidos_ampliar y"
+                                 " ventanas_por_cuadro >= 1, paso_frac en (0, 1], psr_reenganche y parecido_min en [0, 1]\n");
             ok = false;
         }
     } else {
@@ -756,11 +759,12 @@ public:
         alto_ = alto;
         fps_ = fps;
         opciones_ = opciones;
+        const std::string op = conDenoise(opciones_, e.denoiseColor);
         char cmd[640];
         std::snprintf(cmd, sizeof cmd,
                       "rpicam-vid -n -t 0 --codec yuv420 --flush --width %d --height %d --framerate %g"
                       " --shutter %d --gain %.1f %s -o - " SIN_STDERR,
-                      ancho, alto, fps, e.shutter, e.ganancia, opciones);
+                      ancho, alto, fps, e.shutter, e.ganancia, op.c_str());
 #ifdef _WIN32
         pipe_ = popen(cmd, "rb");
 #else
@@ -796,6 +800,19 @@ public:
     }
 
 private:
+    // Las opciones con --denoise cdn_off en vez del valor que traigan (o agregado), si no va el
+    // denoise de color. Con denoiseColor quedan tal cual.
+    static std::string conDenoise(const std::string &op, bool denoiseColor)
+    {
+        if (denoiseColor) return op;
+        const size_t i = op.find("--denoise");
+        if (i == std::string::npos) return op + " --denoise cdn_off";
+        size_t ini = op.find_first_not_of(' ', i + 9), fin = op.find(' ', ini);
+        if (ini == std::string::npos) ini = fin = op.size();
+        if (fin == std::string::npos) fin = op.size();
+        return op.substr(0, i) + "--denoise cdn_off" + op.substr(fin);
+    }
+
     std::FILE *pipe_ = nullptr;
     int ancho_ = 0, alto_ = 0;
     double fps_ = 0;
@@ -1221,7 +1238,8 @@ int main(int argc, char **argv)
             d.ms_percepcion = reloj_pc_ms() - t0;
             Exposicion e;
             if (det.exposicionPedida(e)) {
-                std::printf("camara: shutter %d us, ganancia %.1f (%s)\n", e.shutter, e.ganancia, e.motivo);
+                std::printf("camara: shutter %d us, ganancia %.1f%s (%s)\n", e.shutter, e.ganancia,
+                            e.denoiseColor ? "" : ", sin denoise de color", e.motivo);
                 if (!cam.reabrir(e)) std::fprintf(stderr, "torreta: no se pudo reiniciar rpicam-vid\n");
             }
             std::snprintf(d.estado_perfil, sizeof d.estado_perfil, "%s", det.estado());

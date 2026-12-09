@@ -315,6 +315,22 @@ cv::Rect KCFTracker::update(const cv::Mat &image)
     if (_lost)
         return cv::Rect(_roi);
 
+    // Mover la caja: el maximo de r dice cuantas celdas se movio el objeto. Una celda
+    // son cell_size px del parche reescalado, es decir, cell_size * escala px de imagen
+    // (la escala ya ajustada).
+    const float escala = _scale * best_adjust;
+    cv::Rect_<float> nueva(0, 0, _roi.width * best_adjust, _roi.height * best_adjust);
+    nueva.x = cx - nueva.width / 2.0f + best.shift.x * cell_size * escala;
+    nueva.y = cy - nueva.height / 2.0f + best.shift.y * cell_size * escala;
+
+    // El veto de quien usa el seguidor (ver verificar en kcftracker.hpp): igual que un PSR
+    // bajo, no se toca nada.
+    if (verificar && !verificar(nueva))
+    {
+        _lost = true;
+        return cv::Rect(_roi);
+    }
+
     // --- Actualizar (seccion "Actualizar") ---
     // Primero, el "promedio reciente" del PSR: promedio exponencial en que cada cuadro
     // confiable aporta un 5 % (kPsrRefRate) y el 95 % restante viene de la historia. El
@@ -324,15 +340,8 @@ cv::Rect KCFTracker::update(const cv::Mat &image)
     if (_psr_ref_n < kPsrWarmup)
         _psr_ref_n++;
 
-    _scale *= best_adjust;
-    _roi.width *= best_adjust;
-    _roi.height *= best_adjust;
-
-    // Mover la caja: el maximo de r dice cuantas celdas se movio el objeto. Una celda
-    // son cell_size px del parche reescalado, es decir, cell_size * _scale px de imagen.
-    _roi.x = cx - _roi.width / 2.0f + best.shift.x * cell_size * _scale;
-    _roi.y = cy - _roi.height / 2.0f + best.shift.y * cell_size * _scale;
-
+    _scale = escala;
+    _roi = nueva;
     clampROI(image);
     // Se recalculan x y alpha^ en la nueva posicion y se mezclan con los anteriores, con
     // eta = interp_factor. Ojo: es un parche nuevo, extraido en la caja ya movida, no el
