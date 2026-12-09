@@ -1,0 +1,116 @@
+# Log del proyecto
+
+Único lugar para registrar aprendizajes, compromisos e ideas. Cada entrada lleva fecha; lo más nuevo
+va arriba dentro de cada sección. El código no cita este archivo: los comentarios se explican solos.
+
+## Aprendizajes
+
+- **2026-12-09: KCF: el PSR cae rápido si la ventana está corrida.** La ventana coseno lo baja de
+  ~120 a ~5 con 25 px de desvío diagonal, pero el pico ya ubica el blanco a menos de 2 px. Por eso
+  la búsqueda amplia prueba cada ventana dos veces: en la grilla y re-centrada en el pico.
+- **2026-12-09: KCF: el criterio relativo del PSR debe regir desde el primer cuadro.** Sin él solo
+  queda el piso absoluto (5), y el fondo donde estaba el blanco da 5 a 10: recién elegido, una
+  oclusión hacía que el KCF siguiera y aprendiera el fondo. El primer PSR no es atípico (~107
+  contra ~120 después), así que el calentamiento de 12 cuadros del prototipo no protegía de nada.
+- **2026-12-09: KCF: un objeto parecido da ~0,6 de la referencia del PSR y el blanco ~1.** Para
+  re-engancharse lejos de donde se esperaba se exige `psr_reenganche` = 0,75.
+- **2026-12-09: KCF en el PC:** `probar` ~2,1 ms, `update` ~8,5 ms (3 escalas + reentrenar). En la
+  Pi puede ser 3 a 5 veces más lento. `scale_step = 1` deja `update` en ~1/3.
+- **2026-12-09: Pruebas sintéticas de seguidores necesitan ruido de sensor por cuadro.** Con
+  cuadros idénticos la referencia del PSR llega a ~5000 y nada calza.
+- **2026-12-08: Supervisor del EKF.** Antes, una sola detección fuera de la puerta tras 3 cuadros
+  sin corregir reiniciaba el EKF (un falso positivo bastaba para saltar), y Singer extrapolaba sin
+  tope de deriva hasta reiniciarse a los 17 cuadros y frenar donde estuviera. El supervisor
+  (`seguimiento.c`) lo resuelve con certeza, predicción acotada, confirmación de candidatas, volver
+  y a cero. Con `radio_confirmar` = 8 px un blanco que reaparece en movimiento (~15 px por cuadro)
+  nunca se confirmaba: se mide contra la extrapolación a velocidad constante y 30 px sigue
+  descartando el ruido. La aceleración estimada por el EKF es ruidosa (~0,3 rad/s²) y frenaba la
+  predicción a ciegas: se predice con aceleración cero.
+- **2026-12-07: Oscilación del tilt en nivel 4 (~2,8 Hz, ±0,2 rad).** El firmware usaba
+  `RELACION` 4,0 y la real es 3,2: la cámara medía 1,25 a 1,29 veces el giro del encoder. Se
+  descartaron la latencia de la cámara (~10–20 ms), el backlash del tilt (~0,017 rad) y la ganancia
+  del pan (≈ 0,94 tras corregir por cos).
+- **2026-12-07: Planes que no llegaban a la ESP32.** La red del GPIO4 (RX de la ESP32) estaba en
+  corto a bajo en la PCB; el RX pasó a GPIO34 con cable directo. El tilt aparecía con una vuelta de
+  error: `vuelta_inicial()` elige la única vuelta que deja el ángulo dentro de los límites.
+- **2026-12-07: Los motores encendían al arrancar.** La ESP32 arranca con EN en alto (DRV8825: EN
+  activo en bajo) y los enciende con el primer plan; los apaga tras 2 s sin planes.
+- **2026-12-07: El firmware de la ESP32 no usa consola USB.** Desde el PC solo se comprueba que
+  grabó, no que corre. Montada en la PCB llegó a no enumerar por USB ("Device Descriptor Request
+  Failed"); sola por USB funcionaba.
+- **2026-12-02: Detector del láser por contraste local.** Umbralizar el brillo fallaba con
+  lámparas: el umbral quedaba a su altura y la cámara bajaba la exposición hasta perder el láser.
+  El top-hat del brillo (ventana de 25 px) deja lámparas y paredes en ~0 y el láser completo. En
+  vivo sin láser: ~46–47 cuadros/s y 0 falsos positivos en 30 s. Con el láser en movimiento se
+  detectó en el 46 al 74 % de los cuadros. Cada cambio de exposición reinicia `rpicam-vid` y pierde
+  cuadros: como mucho uno por segundo y tras 10 cuadros fuera de rango.
+- **2026-12-02: Calibración del MPC a 50 fps.** N = 10 (56 µs por ciclo en PC; con EKF el error
+  crece con N), arranque en caliente 2, 3 bloques de condensación, `qp_tol` 10⁻⁴, `escala_costo`
+  10⁻⁴, cotas de estado blandas con `W_cota` = 10 (exacta desde ~2). Con cotas duras, un QP
+  infactible no frenaba al eje y una secuencia de ellos dejó a HPIPM en un bucle sin fin (por eso
+  el tope de 40 iteraciones). 2000 corridas de Monte Carlo: 0 fallos de QP.
+- **2026-12-02: W_u = 3.** Con 10⁻² el lazo era casi deadbeat: oscilaba con poco error de ganancia
+  o de latencia y pasaba el ruido de detección a los motores. Con 3 tolera 3,2–4× de ganancia y
+  ≥ 20 ms de error de latencia; con blancos que maniobran el error medio sube ~35 %. W_u = 1 es el
+  punto intermedio si importa más la rapidez.
+- **2026-12-02: EKF a 50 fps.** `sigma_m` 4 rad/s² y `tau_m` 0,5 s: con 0,5 rad/s² un blanco a
+  5 rad/s² hacía reiniciar el filtro ~23 veces en 6 s. Los parámetros que cuentan cuadros
+  (`max_fallos` 17, `ventana` 8) se escalan con la tasa. Con un 15 % de detecciones falsas
+  repartidas ninguna configuración sigue al blanco.
+- **Sin declarar la latencia, un solo ciclo de retardo basta para que el lazo oscile.** Lo que da
+  estabilidad con latencia variable es el sello de tiempo: cada plan viaja con su instante de
+  inicio en el reloj de la ESP32.
+
+## Compromisos
+
+- **2026-12-09: Perfil general (KCF + FHOG).** El usuario elige el blanco con un recuadro en el
+  dashboard. Al perderlo: ventana anclada a la predicción del EKF y, tras `perdidos_ampliar`
+  cuadros, búsqueda en grilla con el mismo filtro congelado (no un segundo modelo de apariencia).
+  No se rinde: busca hasta re-engancharse o hasta otra selección. Un re-enganche falso es peor que
+  quedarse perdido. El supervisor no se reinicia al elegir otro blanco: su confirmación rearranca
+  el EKF. Sección `[kcf]` (no `[general]`, que es la sección implícita del ini).
+- **2026-12-08: Supervisor del EKF genérico para los 3 perfiles** (laser, avion, general), con
+  parámetros por perfil en `[seguimiento.<perfil>]`. Los valores son iniciales y se ajustan con
+  grabaciones reales. Los falsos positivos persistentes se resuelven en el detector, no en el
+  supervisor. El modo del supervisor va en la barra del dashboard, no sobre el video.
+- **2026-12-07: El nivel 4 (motores) solo lo activa el usuario desde el dashboard.** Los `sudo` en
+  la Pi los corre el usuario. Antes de cambiar archivos en la Pi, respaldarlos.
+- **Rotación pura y planta cinemática.** El centro óptico está sobre la intersección de los ejes;
+  estado [q; q̇], entrada q̈, la capacidad del motor solo entra por |u| ≤ u_max. Los límites de los
+  ejes viven en `esp32/src/parametros.h`, compartido con el firmware, para que no queden distintos.
+- **No se commitea sin autorización explícita del usuario.**
+
+## Ideas y pendientes
+
+- **2026-12-09: Perfil general: medir en la Pi** `ms_percepcion` siguiendo y buscando (nivel 1:
+  tapar el objeto, sacarlo de cuadro). Riesgo: siguiendo podría pasar los 20 ms del cuadro.
+- **2026-12-09: Perfil general: la selección se aplica a un cuadro más nuevo que el que vio el
+  usuario.** Con un blanco rápido o la torreta girando, el KCF arranca corrido. Idea: congelar el
+  lienzo al arrastrar, enviar el índice del cuadro y guardar los últimos ~15 cuadros en `main.cpp`.
+- **2026-12-09: Perfil general, menores:** el barrido es lento con blancos chicos (~14 s con
+  16 px); la grilla se reinicia mientras la predicción se mueve; un blanco que reaparece muy
+  cambiado no se re-engancha (la referencia del PSR queda congelada); el estado alterna
+  BUSCANDO/PERDIDO en el cuadro del candidato; las pruebas no imprimen nada al pasar; un `update`
+  perdido igual evalúa las dos escalas que no puede aplicar.
+- **2026-12-08: Falso positivo persistente** (un reflejo fijo varios cuadros) pasa la
+  confirmación del supervisor: resolverlo en el detector.
+- **2026-12-07: Verificar la ESP32 montada en la PCB y conectada a la Pi:** `esp_ok` = 1 en
+  `/eventos`, tilt ≈ −0,65 en el tope inferior, `pinctrl lev 14` = 1. Si deja de enumerar por USB,
+  revisar el cable al GPIO34 (que no toque 3V3, GND, VIN o VMOT) y la continuidad 3V3–GND.
+- **2026-12-07: Grabar 30 s en nivel 4 con el láser fijo** y comparar con la grabación anterior
+  (oscilación por eje y ganancia cámara/encoder, que en el tilt debería dar ≈ 1). Si queda
+  oscilación, ajustar `W_u`, `u_max` o el PI de la ESP32 (`KP` 0,1, `KI` 5).
+- **2026-12-07: Corregir `RELACION` del tilt de 4,0 a 3,2 en `pruebas/Debug`** (Barrido_Encoders,
+  Calibracion_PI, Suavidad_Pasos). Propuesto, no hecho.
+- **2026-12-07: En la Pi, devolver `hz_paneles` de 50 a 10** en `parametros.ini` (cambio temporal
+  que solo existe allá).
+- **2026-12-02: LED rojo del techo**, indistinguible del láser y quieto, así que el EKF no lo
+  filtra. Opciones sin decidir: ignorar una zona de la imagen (solo con la cámara quieta) o
+  descartar puntos rojos quietos por varios segundos (descartaría también el láser quieto).
+- **2026-12-02: Mejorar la tasa de detección del láser en movimiento:** bajar el umbral mientras
+  se sigue a 1/3 del camino entre el fondo y el láser, en vez de la mitad.
+- **EKF con muchas detecciones falsas:** descartar el arranque de dos puntos si implica una
+  velocidad inverosímil.
+- **La FOV no se impone:** nada obliga a mantener el blanco en la imagen, salvo el peso W_s. El
+  costo angular aproxima el error de imagen solo cerca del centro.
+- **Cerca de los topes la ESP32 tiene un freno de seguridad que el MPC no modela.**

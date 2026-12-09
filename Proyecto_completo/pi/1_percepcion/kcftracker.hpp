@@ -86,6 +86,20 @@ public:
     cv::Rect_<float> roi() const { return _roi; }
     void setROI(const cv::Rect_<float> &roi) { _roi = roi; }
 
+    // --- busqueda fuera de la ventana (perfil general, pi/1_percepcion/general.h) ------
+    // Probar el filtro con la ventana centrada en c (px de imagen), a la escala actual,
+    // sin tocar nada del seguidor (caja, escala, modelo, PSR ni su referencia). Devuelve
+    // el PSR del pico y, en p, donde quedaria el centro del blanco.
+    float probar(const cv::Mat &image, cv::Point2f c, cv::Point2f &p);
+
+    // Criterio de update() para confiar en un pico: psr >= psr_threshold y, con la
+    // referencia (desde el primer cuadro), psr >= psr_drop_ratio * psrReference(). lost() es su negacion.
+    bool aceptable(float psr) const;
+
+    // Lado de la ventana de busqueda en px de imagen (padding veces el blanco, redondeado
+    // a celdas). Sirve para repartir las ventanas de una busqueda amplia.
+    cv::Size2f ventana() const { return cv::Size2f(_scale * _tmpl_sz.width, _scale * _tmpl_sz.height); }
+
     // --- parametros (fijar antes de init()) -----------------------------------------
     float interp_factor;       // eta de "Actualizar"; menor = mas lento y robusto
     float sigma;               // sigma del kernel gaussiano (sobre la distancia promedio)
@@ -124,9 +138,12 @@ private:
         float psr;         // razon pico a lobulo lateral
     };
 
-    // Numero de cuadros confiables antes de que el criterio relativo entre en vigor
-    // (antes de eso, la referencia todavia no es representativa).
-    static const int kPsrWarmup = 12;
+    // Numero de cuadros confiables antes de que el criterio relativo entre en vigor. Era 12
+    // en el prototipo; con 1 rige desde el primer cuadro tras init(). Recordemos: sin el
+    // relativo solo queda el piso absoluto, y el fondo donde estaba el blanco da un PSR de
+    // 5 a 10: recien elegido el blanco, una oclusion haria que el KCF siguiera (y aprendiera)
+    // el fondo. El primer PSR no es anormalmente alto (medido: ~107 contra ~120 despues).
+    static const int kPsrWarmup = 1;
     // Tasa del promedio exponencial de psrReference().
     static constexpr float kPsrRefRate = 0.05f;
 

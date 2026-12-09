@@ -1,8 +1,10 @@
-// dashboard.c: dashboard en C (ver dashboard.h).
+// dashboard.c: la parte en C del dashboard (ver dashboard.h).
 
-// Ideas clave: una seccion por tema (las mismas del header), en este orden: configuracion, sockets,
-// reloj del computador, HTTP, ritmo del video, salud de la Pi, servidor, datos de un cuadro y datos
-// desde la Torreta. Cada seccion empieza con lo que necesita (#include y macros propios).
+// El dashboard le muestra a una persona lo que pasa dentro del lazo. Este archivo tiene todo lo que
+// no depende de OpenCV ni de C++: la red (sockets y HTTP), el servidor que reparte el video y los
+// eventos a los navegadores, la salud de la Pi y el paso de los datos de cada cuadro a JSON.
+//
+// Orden del archivo: las mismas secciones del header, cada una con sus propios #include y macros.
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE // POSIX y Linux (sockets, clock_gettime, SIOCOUTQ)
 #endif
@@ -12,22 +14,38 @@
 #include "dashboard.h"
 
 // ==========================================================================================
-// Configuracion del dashboard:
+// 1. Configuración:
 // -------------------------------------------------------------
-// Lo que la pagina puede guardar en config/ajustes.ini (POST /ajustes): el nivel de arranque y el
-// perfil. pi/main.cpp las lee de parametros.ini y GET /sistema muestra sus valores vigentes. Lo
-// demas (camara, EKF, MPC) se cambia en parametros.ini.
+// Lo que la página puede guardar en config/ajustes.ini (POST /ajustes): el nivel de arranque y el
+// perfil. Lo demás (cámara, EKF, MPC) se cambia en parametros.ini.
 const char *const PARAMS_CLAVES_AJUSTE[] = {"vivo.nivel", "vivo.perfil", NULL};
+
 // ==========================================================================================
-// Sockets (antes red.c):
-// dashboard_sencillo.pdf, seccion "Lo que viaja por la red", parrafo "Un mismo programa en el
-// PC y en la Pi".
-// Red (ver red.h): envoltorio delgado sobre los "sockets", la forma estandar en que un programa
-// manda y recibe datos por la red. Windows y Linux tienen casi la misma API con nombres y
-// detalles distintos; este archivo los esconde para que el servidor del dashboard sea uno solo.
-// Todos los sockets son "no bloqueantes": enviar o recibir nunca deja esperando al programa;
-// si no se puede en ese momento, devuelven 0 y se reintenta despues. Asi un navegador lento no
-// frena el video de los demas.
+// 2. Reloj del computador:
+// Windows: QueryPerformanceCounter. Linux: clock_gettime con CLOCK_MONOTONIC.
+#ifdef _WIN32
+#include <windows.h>
+double reloj_pc_ms(void)
+{
+    static LARGE_INTEGER f; // frecuencia del contador (se lee una vez)
+    LARGE_INTEGER c;
+    if (!f.QuadPart)
+        QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return 1e3 * (double)c.QuadPart / (double)f.QuadPart;
+}
+#else
+#include <time.h>
+double reloj_pc_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return 1e3 * ts.tv_sec + 1e-6 * ts.tv_nsec;
+}
+#endif
+
+// ==========================================================================================
+// 3. Sockets:
 
 #include <string.h>
 
@@ -56,17 +74,15 @@ typedef SOCKET sock_nativo;
 typedef int sock_nativo;
 #define NATIVO_NULO (-1)
 #define ULTIMO_ERROR() errno
-#define ES_BLOQUEO(e) ((e) == EAGAIN || (e) == EWOULDBLOCK || (e) == EINTR)
-#define ES_SIN_MEMORIA(e) ((e) == ENOBUFS || (e) == ENOMEM)
+#define ES_BLOQUEO(e) ((e) == EAGAIN || (e) == EWOULDBLOCK || (e) == EINTR) // "no se puede ahora"
+#define ES_SIN_MEMORIA(e) ((e) == ENOBUFS || (e) == ENOMEM)                 // falta memoria de red pasajera
 #endif
 // -------------------------------------------------------------
-// Conversion entre el tipo propio Sock y el tipo nativo del sistema (en Windows es un entero
-// sin signo; en Linux, un int). Las macros de arriba (NATIVO_NULO, ULTIMO_ERROR, ES_BLOQUEO)
-// cumplen el mismo papel para los errores.
+// Conversión entre Sock y el tipo nativo de cada sistema.
 static Sock a_sock(sock_nativo s) { return s == NATIVO_NULO ? SOCK_NULO : (Sock)s; }
 static sock_nativo a_nativo(Sock s) { return s == SOCK_NULO ? NATIVO_NULO : (sock_nativo)s; }
 // -------------------------------------------------------------
-// Cierra un socket con la funcion de cada sistema (closesocket en Windows, close en Linux).
+// Cierra un socket (closesocket en Windows, close en Linux).
 static void cerrar_nativo(sock_nativo s) {
 #ifdef _WIN32
     closesocket(s);
@@ -75,7 +91,7 @@ static void cerrar_nativo(sock_nativo s) {
 #endif
 }
 // -------------------------------------------------------------
-// Pone el socket en modo no bloqueante (ver la explicacion al inicio del archivo).
+// Pone el socket en modo no bloqueante.
 static int hacer_no_bloqueante(sock_nativo s) {
 #ifdef _WIN32
     u_long uno = 1;
@@ -86,7 +102,7 @@ static int hacer_no_bloqueante(sock_nativo s) {
 #endif
 }
 // -------------------------------------------------------------
-// Cambia una opcion del socket (setsockopt): tamano del buffer, reutilizar la direccion, etc.
+// Cambia una opción del socket (setsockopt): tamaño del buffer, reutilizar la dirección, etc.
 static void fijar_opcion(sock_nativo s, int nivel, int opcion, int valor) {
 #ifdef _WIN32
     setsockopt(s, nivel, opcion, (const char *)&valor, sizeof valor);
@@ -95,7 +111,7 @@ static void fijar_opcion(sock_nativo s, int nivel, int opcion, int valor) {
 #endif
 }
 // -------------------------------------------------------------
-// Arma la direccion IPv4 (ip y puerto) en el formato que piden las funciones de sockets.
+// Arma la dirección IPv4 (ip y puerto) en el formato de las funciones de sockets.
 static int dir_ipv4(const char *ip, int puerto, struct sockaddr_in *a) {
     memset(a, 0, sizeof *a);
     a->sin_family = AF_INET;
@@ -103,10 +119,9 @@ static int dir_ipv4(const char *ip, int puerto, struct sockaddr_in *a) {
     return inet_pton(AF_INET, ip, &a->sin_addr) == 1;
 }
 // -------------------------------------------------------------
-// En Windows tambien se sube a 1 ms la resolucion del temporizador del proceso: con la de
-// fabrica (15,6 ms), un WSAPoll o un Sleep de 2 ms duran ~15,6 ms. WSAStartup/WSACleanup y
-// timeBeginPeriod/timeEndPeriod llevan su propio conteo de referencias, asi que cada
-// red_iniciar exitoso se empareja con un red_terminar.
+// Windows: inicia Winsock y sube a 1 ms la resolución del temporizador (con la de fábrica, 15,6 ms,
+// una espera de 2 ms dura ~15,6 ms). Ambos llevan su propio conteo, por eso cada red_iniciar exitoso
+// se empareja con un red_terminar.
 int red_iniciar(void) {
 #ifdef _WIN32
     WSADATA w;
@@ -118,7 +133,7 @@ int red_iniciar(void) {
 #endif
 }
 // -------------------------------------------------------------
-// Libera lo que tomo red_iniciar.
+// Libera lo que tomó red_iniciar.
 void red_terminar(void) {
 #ifdef _WIN32
     timeEndPeriod(1);
@@ -126,10 +141,12 @@ void red_terminar(void) {
 #endif
 }
 // -------------------------------------------------------------
-// Abre un socket que "escucha" en ip:puerto, esperando que se conecten navegadores
-// (bind = tomar la direccion, listen = empezar a escuchar, con hasta 8 conexiones en espera).
-// En Linux, SO_REUSEADDR permite reabrir el puerto apenas se cierra el programa, sin esperar el
-// minuto que Linux reserva por defecto; en Windows se usa SO_EXCLUSIVEADDRUSE (ver red.h).
+// Abre un socket que escucha en ip:puerto (bind toma la dirección, listen empieza a escuchar con
+// hasta 8 conexiones en espera).
+//   Recordemos:
+//   - Linux, SO_REUSEADDR: reabrir el puerto apenas se cierra el programa, sin esperar el minuto
+//     que reserva por defecto.
+//   - Windows, SO_EXCLUSIVEADDRUSE: con SO_REUSEADDR permitiría dos escuchas en el mismo puerto.
 Sock red_escuchar(const char *ip, int puerto) {
     struct sockaddr_in a;
     if (!dir_ipv4(ip, puerto, &a)) return SOCK_NULO;
@@ -148,17 +165,15 @@ Sock red_escuchar(const char *ip, int puerto) {
     return a_sock(s);
 }
 // -------------------------------------------------------------
-// Acepta una conexion pendiente, si la hay (no espera). Devuelve SOCK_NULO si no habia.
+// Acepta una conexión pendiente, si la hay (no espera).
 Sock red_aceptar(Sock escucha) {
     sock_nativo s = accept(a_nativo(escucha), NULL, NULL);
     if (s == NATIVO_NULO) return SOCK_NULO;
-    // El socket aceptado puede heredar el modo de la escucha o no, segun la plataforma.
-    if (!hacer_no_bloqueante(s)) {
+    if (!hacer_no_bloqueante(s)) { // según la plataforma, puede no heredar el modo de la escucha
         cerrar_nativo(s);
         return SOCK_NULO;
     }
-    // "Colas cortas tambien en el sistema": sin Nagle (ver red.h).
-    fijar_opcion(s, IPPROTO_TCP, TCP_NODELAY, 1);
+    fijar_opcion(s, IPPROTO_TCP, TCP_NODELAY, 1); // sin Nagle: los envíos chicos salen de inmediato
     return a_sock(s);
 }
 // -------------------------------------------------------------
@@ -175,12 +190,11 @@ Sock red_conectar(const char *ip, int puerto) {
     return a_sock(s);
 }
 // -------------------------------------------------------------
-// Envia hasta n bytes sin esperar. Devuelve cuantos salieron, 0 si el buffer del sistema esta
-// lleno (reintentar luego) o -1 si la conexion se cayo. MSG_NOSIGNAL evita que Linux mate al
-// programa con la senal SIGPIPE cuando el otro lado cerro la conexion.
+// Envía hasta n bytes sin esperar. MSG_NOSIGNAL evita que Linux mate al programa con SIGPIPE
+// cuando el otro lado ya cerró.
 long red_enviar(Sock s, const void *d, size_t n) {
     if (n == 0) return 0;
-    if (n > 0x40000000u) n = 0x40000000u;
+    if (n > 0x40000000u) n = 0x40000000u; // cabe en un int (Windows)
 #ifdef _WIN32
     int r = send(a_nativo(s), (const char *)d, (int)n, 0);
     if (r == SOCKET_ERROR) {
@@ -202,8 +216,7 @@ long red_enviar(Sock s, const void *d, size_t n) {
 #endif
 }
 // -------------------------------------------------------------
-// Recibe hasta n bytes sin esperar. Devuelve cuantos llegaron, 0 si no habia nada o -1 si la
-// conexion se cerro o fallo.
+// Recibe hasta n bytes sin esperar. recv = 0 significa que el otro lado cerró: se devuelve -1.
 long red_recibir(Sock s, void *d, size_t n) {
     if (n == 0) return 0;
     if (n > 0x40000000u) n = 0x40000000u;
@@ -218,13 +231,12 @@ long red_recibir(Sock s, void *d, size_t n) {
 #endif
 }
 // -------------------------------------------------------------
-// "Colas cortas tambien en el sistema". Tamano del buffer de envio del sistema. Uno chico evita que se acumulen cuadros viejos de
-// video en camino a un navegador lento (mas latencia).
+// Tamaño de la cola de envío del sistema. Una chica evita que se acumulen cuadros viejos camino a
+// un navegador lento («Colas cortas también en el sistema»).
 void red_fijar_sndbuf(Sock s, int bytes) { fijar_opcion(a_nativo(s), SOL_SOCKET, SO_SNDBUF, bytes); }
 // -------------------------------------------------------------
-// Bytes que todavia esperan salir por el socket (solo Linux, con ioctl SIOCOUTQ); -1 si no se
-// puede saber. Hoy solo se informa (cola_kernel_max_bytes del panel Latencia); no decide si se
-// manda o se salta un cuadro.
+// Bytes que aún esperan en la cola de envío (Linux, SIOCOUTQ). Solo se informa en el panel
+// Latencia; no decide si se envía o se salta un cuadro.
 long red_cola_envio(Sock s) {
 #if defined(__linux__) && defined(SIOCOUTQ)
     int n = 0;
@@ -236,9 +248,8 @@ long red_cola_envio(Sock s) {
 #endif
 }
 // -------------------------------------------------------------
-// "Sin esperas". Espera, como maximo espera_ms, a que alguno de los sockets pueda leer o escribir (poll):
-// asi el hilo del dashboard duerme en vez de preguntar en un ciclo. Devuelve cuantos quedaron
-// listos, 0 si se acabo el tiempo o -1 si hubo un error.
+// Espera a que algún socket pueda leer o escribir (poll): el hilo del dashboard duerme en vez de
+// preguntar en un ciclo («Sin esperas»).
 int red_esperar(SockEspera *v, int n, int espera_ms) {
     if (n <= 0) return 0;
     if (n > RED_ESPERA_MAX) n = RED_ESPERA_MAX;
@@ -247,6 +258,7 @@ int red_esperar(SockEspera *v, int n, int espera_ms) {
 #else
     struct pollfd f[RED_ESPERA_MAX];
 #endif
+    // Qué interesa de cada socket:
     for (int i = 0; i < n; i++) {
         f[i].fd = a_nativo(v[i].s);
         f[i].events = (short)((v[i].leer ? POLLIN : 0) | (v[i].escribir ? POLLOUT : 0));
@@ -258,9 +270,10 @@ int red_esperar(SockEspera *v, int n, int espera_ms) {
     if (r == SOCKET_ERROR) return -1;
 #else
     int r = poll(f, (nfds_t)n, espera_ms);
-    if (r < 0) return errno == EINTR ? 0 : -1;
+    if (r < 0) return errno == EINTR ? 0 : -1; // una señal cortó la espera: no es un error
 #endif
     if (r == 0) return 0;
+    // Qué pasó en cada uno (ver el contrato en dashboard.h):
     int listos = 0;
     for (int i = 0; i < n; i++) {
         v[i].puede_leer = (f[i].revents & (POLLIN | POLLHUP)) != 0;
@@ -271,56 +284,25 @@ int red_esperar(SockEspera *v, int n, int espera_ms) {
     return listos;
 }
 // -------------------------------------------------------------
-// Cierra el socket (si es valido).
+// Cierra el socket (si es válido).
 void red_cerrar(Sock s) {
     if (s != SOCK_NULO) cerrar_nativo(a_nativo(s));
 }
 
 // ==========================================================================================
-// Reloj del computador (antes reloj_pc.c):
-// Reloj monotonico (ver dashboard.h). En Windows, QueryPerformanceCounter; en los demas
-// sistemas, clock_gettime con CLOCK_MONOTONIC.
-
-// reloj_pc_ms: milisegundos de un reloj "monotonico", que nunca retrocede aunque se cambie la
-// hora del sistema. Sirve para medir intervalos, no la hora del dia.
-#ifdef _WIN32
-#include <windows.h>
-double reloj_pc_ms(void)
-{
-    static LARGE_INTEGER f;
-    LARGE_INTEGER c;
-    if (!f.QuadPart)
-        QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&c);
-    return 1e3 * (double)c.QuadPart / (double)f.QuadPart;
-}
-#else
-#include <time.h>
-double reloj_pc_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return 1e3 * ts.tv_sec + 1e-6 * ts.tv_nsec;
-}
-#endif
-
-// ==========================================================================================
-// HTTP (antes http.c):
-// dashboard_sencillo.pdf, seccion "Lo que viaja por la red".
-// Lo minimo de HTTP que necesita el dashboard (ver http.h): entender la peticion que manda el
-// navegador y escribir la cabecera de la respuesta. HTTP es texto: una linea como
-// "GET /ruta HTTP/1.1", luego cabeceras "Nombre: valor" y una linea en blanco ("\r\n\r\n").
-// No se usa ninguna libreria web: el servidor es propio para controlar la latencia.
+// 4. HTTP:
+//   Recordemos:
+//   - HTTP es texto: una línea "GET /ruta HTTP/1.1", cabeceras "Nombre: valor" y una línea en blanco
+//     ("\r\n\r\n"); después, si hay, el cuerpo.
+//   - El servidor es propio, sin librerías web, para controlar la latencia.
 
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
-// Largo maximo aceptado para el cuerpo; las peticiones del dashboard son de unos pocos bytes.
-#define HTTP_CUERPO_MAX 65536
+#define HTTP_CUERPO_MAX 65536 // largo máximo del cuerpo; los pedidos del dashboard son de pocos bytes
 // -------------------------------------------------------------
-// Busca el fin de las cabeceras (la linea en blanco). Devuelve un puntero a ella, o NULL si
-// todavia no llego completa.
+// Fin de las cabeceras (la línea en blanco), o NULL si todavía no llega completa.
 static const char *buscar_fin(const char *buf, size_t n) {
     for (size_t i = 0; i + 4 <= n; i++)
         if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n')
@@ -328,76 +310,72 @@ static const char *buscar_fin(const char *buf, size_t n) {
     return NULL;
 }
 // -------------------------------------------------------------
-// Compara n caracteres sin distinguir mayusculas de minusculas ("ci" = case insensitive):
-// los nombres de cabecera HTTP se pueden escribir de cualquier forma.
+// Compara n caracteres sin distinguir mayúsculas (los nombres de cabecera se escriben de cualquier forma).
 static int igual_ci(const char *a, const char *b, size_t n) {
     for (size_t i = 0; i < n; i++)
         if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 0;
     return 1;
 }
 // -------------------------------------------------------------
-// "Cada pedido se revisa caracter por caracter". Analiza una peticion recibida: extrae el metodo (GET, POST...), la ruta y el largo del
-// cuerpo. Responde INCOMPLETA si faltan bytes por llegar, MAL si el texto no es HTTP valido
-// y LISTA si se pudo leer entera. Se revisa cada caracter para que un mensaje raro no
-// pueda desbordar los arreglos de la peticion.
+// Analiza una petición: método, ruta y largo del cuerpo. Se revisa carácter por carácter para que
+// un mensaje raro no pueda desbordar los arreglos de Peticion.
 ResultadoHttp http_analizar(const char *buf, size_t n, Peticion *p) {
     const char *fin = buscar_fin(buf, n);
     if (!fin) return HTTP_INCOMPLETA;
     const char *cab_fin = fin + 4;
     const char *linea_fin = memchr(buf, '\r', (size_t)(fin - buf) + 1);
 
-    // Linea de peticion: METODO SP /ruta SP HTTP/x.y
+    // 1. Primera línea: METODO /ruta HTTP/x.y
     const char *c = buf;
-    size_t lm = 0;
-    while (c < linea_fin && *c >= 'A' && *c <= 'Z') { c++; lm++; }
-    if (lm == 0 || lm >= sizeof p->metodo || c >= linea_fin || *c != ' ') return HTTP_MAL;
-    memcpy(p->metodo, buf, lm);
-    p->metodo[lm] = '\0';
+    size_t largo_metodo = 0;
+    while (c < linea_fin && *c >= 'A' && *c <= 'Z') { c++; largo_metodo++; } // método: mayúsculas
+    if (largo_metodo == 0 || largo_metodo >= sizeof p->metodo || c >= linea_fin || *c != ' ') return HTTP_MAL;
+    memcpy(p->metodo, buf, largo_metodo);
+    p->metodo[largo_metodo] = '\0';
     c++;
     if (c >= linea_fin || *c != '/') return HTTP_MAL;
-    const char *r = c;
-    while (c < linea_fin && *c != ' ') {
+    const char *ruta = c;
+    while (c < linea_fin && *c != ' ') { // ruta: solo caracteres visibles
         if ((unsigned char)*c <= 0x20 || (unsigned char)*c >= 0x7f) return HTTP_MAL;
         c++;
     }
-    size_t lr = (size_t)(c - r);
-    if (lr >= sizeof p->ruta || c >= linea_fin) return HTTP_MAL;
-    memcpy(p->ruta, r, lr);
-    p->ruta[lr] = '\0';
+    size_t largo_ruta = (size_t)(c - ruta);
+    if (largo_ruta >= sizeof p->ruta || c >= linea_fin) return HTTP_MAL;
+    memcpy(p->ruta, ruta, largo_ruta);
+    p->ruta[largo_ruta] = '\0';
     c++;
     if ((size_t)(linea_fin - c) < 5 || memcmp(c, "HTTP/", 5) != 0) return HTTP_MAL;
 
-    // Content-Length entre las cabeceras restantes.
+    // 2. Content-Length, entre las demás cabeceras (una por línea):
     p->largo_cuerpo = 0;
     static const char clave[] = "content-length:";
-    const size_t kl = sizeof clave - 1;
-    const char *l = linea_fin + 2;
-    while (l < fin + 2) {
-        const char *e = memchr(l, '\r', (size_t)(fin + 2 - l));
-        if (!e) break;
-        if ((size_t)(e - l) > kl && igual_ci(l, clave, kl)) {
-            const char *d = l + kl;
-            while (d < e && (*d == ' ' || *d == '\t')) d++;
-            size_t v = 0;
-            int hay = 0;
-            while (d < e && *d >= '0' && *d <= '9') {
-                v = v * 10 + (size_t)(*d - '0');
-                if (v > HTTP_CUERPO_MAX) return HTTP_MAL;
+    const size_t largo_clave = sizeof clave - 1;
+    const char *linea = linea_fin + 2;
+    while (linea < fin + 2) {
+        const char *fin_linea = memchr(linea, '\r', (size_t)(fin + 2 - linea));
+        if (!fin_linea) break;
+        if ((size_t)(fin_linea - linea) > largo_clave && igual_ci(linea, clave, largo_clave)) {
+            const char *d = linea + largo_clave;
+            while (d < fin_linea && (*d == ' ' || *d == '\t')) d++; // espacios antes del número
+            size_t valor = 0;
+            int hay_digitos = 0;
+            while (d < fin_linea && *d >= '0' && *d <= '9') {
+                valor = valor * 10 + (size_t)(*d - '0');
+                if (valor > HTTP_CUERPO_MAX) return HTTP_MAL;
                 d++;
-                hay = 1;
+                hay_digitos = 1;
             }
-            if (!hay) return HTTP_MAL;
-            p->largo_cuerpo = v;
+            if (!hay_digitos) return HTTP_MAL;
+            p->largo_cuerpo = valor;
         }
-        l = e + 2;
+        linea = fin_linea + 2;
     }
     p->largo_cabecera = (size_t)(cab_fin - buf);
     return HTTP_LISTA;
 }
 // -------------------------------------------------------------
-// Texto que acompana a cada codigo de respuesta HTTP (200 = OK, 404 = no encontrado, etc.).
-// El 500 que usa guardar_ajustes (servidor.c) no esta en la lista: sale como "500 Error"; el
-// navegador solo mira el numero.
+// Texto de cada código de respuesta. Los que no están (el 500 de guardar_ajustes) salen como
+// "Error": el navegador solo mira el número.
 static const char *texto_codigo(int codigo) {
     switch (codigo) {
     case 200: return "OK";
@@ -411,9 +389,8 @@ static const char *texto_codigo(int codigo) {
     }
 }
 // -------------------------------------------------------------
-// Escribe la cabecera de una respuesta. Con largo_cuerpo < 0 no se informa el largo (para
-// transmisiones continuas, como el video). "no-store" le pide al navegador no guardar copia.
-// Devuelve los bytes escritos, o -1 si no cupo.
+// Cabecera de una respuesta. Con largo_cuerpo < 0 no se informa el largo (streams, como el video).
+// "no-store" le pide al navegador no guardar copia.
 int http_cabecera(char *dst, size_t cap, int codigo, const char *tipo, long largo_cuerpo) {
     int n;
     if (largo_cuerpo < 0)
@@ -431,40 +408,30 @@ int http_cabecera(char *dst, size_t cap, int codigo, const char *tipo, long larg
 }
 
 // ==========================================================================================
-// Ritmo del video (antes ritmo.c):
-// dashboard_sencillo.pdf, seccion "El hilo del dashboard", subseccion "El video, a su ritmo".
-// Ritmo de envio del video del dashboard (ver ritmo.h): decide cuando toca mandar el siguiente
-// cuadro para no superar dashboard.fps_max (30 en torreta.ini). Los paneles no lo usan: van con
-// su propio periodo en Publicador::bucle. Es como un metronomo: guarda cuando "deberia" haber
-// sonado el ultimo golpe y, a partir de ahi, calcula el siguiente.
+// 5. Ritmo del video:
+// Como un metrónomo: guarda cuándo "debió" sonar el último golpe y desde ahí calcula el siguiente.
+// Solo lo usa el video; los paneles van con su propio periodo (Publicador::bucle).
 // -------------------------------------------------------------
-// Arranca el ritmo con un periodo dado. El "ultimo envio" se pone en un pasado muy lejano
-// (-1e300 ms) para que el primer envio quede habilitado de inmediato.
+// El último envío se pone en un pasado muy lejano: el primer cuadro sale de inmediato.
 void ritmo_iniciar(Ritmo *r, double periodo_ms) {
     r->periodo_ms = periodo_ms;
     r->t_ultimo = -1e300;
 }
 // -------------------------------------------------------------
-// Instante (ms) a partir del cual toca el proximo envio.
+// Instante (ms) desde el que toca el próximo envío.
 double ritmo_turno(const Ritmo *r) { return r->t_ultimo + r->periodo_ms; }
 // -------------------------------------------------------------
-// Registra que se envio en el instante t. El turno siguiente avanza un periodo desde el
-// anterior (asi el ritmo promedio se mantiene exacto), pero sin quedarse mas de un periodo
-// atras de t: si el dashboard estuvo pausado, no se intenta "recuperar" con una rafaga.
+// Registra un envío en t: la grilla avanza un periodo (la tasa media queda exacta), pero sin quedar
+// más de un periodo atrás de t (tras una pausa no se "recupera" con una ráfaga).
 void ritmo_enviado(Ritmo *r, double t) {
     const double siguiente = r->t_ultimo + r->periodo_ms, minimo = t - r->periodo_ms;
     r->t_ultimo = siguiente > minimo ? siguiente : minimo;
 }
 
 // ==========================================================================================
-// Salud de la Pi (antes salud.c):
-// dashboard_sencillo.pdf, seccion "El hilo del dashboard", subseccion "Los paneles y la salud
-// de la Pi".
-// Salud de la maquina (ver salud.h): uso de CPU por nucleo, memoria, temperatura y si la
-// Raspberry Pi esta bajando su frecuencia por calor o por falta de voltaje ("throttling").
-// Se muestra en el dashboard. En Linux se lee de archivos especiales del sistema (/proc y
-// /sys), que el kernel actualiza solo; en Windows (el PC de desarrollo) se usan llamadas de
-// su API y no hay temperatura.
+// 6. Salud de la Pi:
+// Linux: archivos que el kernel mantiene al día (/proc y /sys). Windows (el PC de desarrollo): su
+// API, sin temperatura ni throttling.
 
 #include <math.h>
 #include <stdio.h>
@@ -475,38 +442,39 @@ void ritmo_enviado(Ritmo *r, double t) {
 #include <windows.h>
 #endif
 // -------------------------------------------------------------
-// Deja el medidor en cero (memset llena la estructura completa con bytes 0).
+// Deja el medidor sin lectura anterior.
 void salud_iniciar(MedidorSalud *m) { memset(m, 0, sizeof *m); }
-
-// Porcentaje de uso del intervalo; sin intervalo (el total no avanza) da 0.
+// -------------------------------------------------------------
+// Uso de CPU (%) del intervalo desde la lectura anterior.
+//   Recordemos: el sistema da tiempos acumulados (total y ocioso) desde el arranque; el uso del
+//   intervalo es 1 - (ocioso que pasó) / (total que pasó). Sin intervalo (el total no avanza) da 0.
 static double porcentaje(unsigned long long total, unsigned long long ocioso,
                          const unsigned long long previo[2]) {
     if (total <= previo[0]) return 0.0;
-    double dt = (double)(total - previo[0]);
-    double di = ocioso >= previo[1] ? (double)(ocioso - previo[1]) : 0.0;
-    double p = 100.0 * (1.0 - di / dt);
-    return p < 0.0 ? 0.0 : p > 100.0 ? 100.0 : p;
+    double d_total = (double)(total - previo[0]);
+    double d_ocioso = ocioso >= previo[1] ? (double)(ocioso - previo[1]) : 0.0;
+    double uso = 100.0 * (1.0 - d_ocioso / d_total);
+    return uso < 0.0 ? 0.0 : uso > 100.0 ? 100.0 : uso;
 }
 
 #ifdef _WIN32
 // -------------------------------------------------------------
-// Version Windows:
-// Windows entrega los tiempos como FILETIME: un numero de 64 bits partido en dos mitades de
-// 32. Esta funcion las vuelve a juntar.
+// Versión Windows:
+// Junta las dos mitades de 32 bits de un FILETIME en un número de 64.
 static unsigned long long ft64(FILETIME f) {
     return ((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime;
 }
 // -------------------------------------------------------------
+// CPU total (en cpu[0]) y memoria; sin temperatura ni throttling.
 void salud_leer(MedidorSalud *m, Salud *s) {
     s->n_nucleos = 1;
     memset(s->cpu, 0, sizeof s->cpu);
     FILETIME ocioso, nucleo, usuario;
     if (GetSystemTimes(&ocioso, &nucleo, &usuario)) {
-        // El tiempo de nucleo ya incluye el ocioso.
-        unsigned long long id = ft64(ocioso), tot = ft64(nucleo) + ft64(usuario);
-        s->cpu[0] = porcentaje(tot, id, m->previo[0]);
-        m->previo[0][0] = tot;
-        m->previo[0][1] = id;
+        unsigned long long t_ocioso = ft64(ocioso), t_total = ft64(nucleo) + ft64(usuario); // el de núcleo ya incluye el ocioso
+        s->cpu[0] = porcentaje(t_total, t_ocioso, m->previo[0]);
+        m->previo[0][0] = t_total;
+        m->previo[0][1] = t_ocioso;
         m->hay_previo = 1;
     }
     MEMORYSTATUSEX ms;
@@ -523,10 +491,8 @@ void salud_leer(MedidorSalud *m, Salud *s) {
 
 #else
 // -------------------------------------------------------------
-// Version Linux:
-// Uso de CPU por nucleo. /proc/stat trae, por nucleo, cuanto tiempo acumulado ha pasado en
-// cada estado desde que encendio la maquina. El uso del intervalo sale de comparar con la
-// lectura anterior (por eso se guarda "previo").
+// Versión Linux:
+// Uso de CPU por núcleo, desde /proc/stat (una línea "cpuN" por núcleo con sus tiempos acumulados).
 static void leer_cpu(MedidorSalud *m, Salud *s) {
     s->n_nucleos = 0;
     memset(s->cpu, 0, sizeof s->cpu);
@@ -534,28 +500,27 @@ static void leer_cpu(MedidorSalud *m, Salud *s) {
     if (!f) return;
     char linea[256];
     while (fgets(linea, sizeof linea, f)) {
-        int id;
-        unsigned long long v[8] = {0};
-        // Lineas "cpuN": usuario nice sistema ocioso espera irq softirq robo.
-        if (strncmp(linea, "cpu", 3) != 0 || linea[3] < '0' || linea[3] > '9') continue;
-        if (sscanf(linea, "cpu%d %llu %llu %llu %llu %llu %llu %llu %llu", &id, &v[0], &v[1],
+        int num_cpu;
+        unsigned long long v[8] = {0}; // usuario, nice, sistema, ocioso, espera, irq, softirq, robo
+        if (strncmp(linea, "cpu", 3) != 0 || linea[3] < '0' || linea[3] > '9') continue; // no es "cpuN"
+        if (sscanf(linea, "cpu%d %llu %llu %llu %llu %llu %llu %llu %llu", &num_cpu, &v[0], &v[1],
                    &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) < 5)
             continue;
         if (s->n_nucleos >= SALUD_NUCLEOS_MAX) break;
-        int i = s->n_nucleos++;
-        unsigned long long tot = 0;
-        for (int j = 0; j < 8; j++) tot += v[j];
-        unsigned long long ocioso = v[3] + v[4];
-        s->cpu[i] = porcentaje(tot, ocioso, m->previo[i]);
-        m->previo[i][0] = tot;
-        m->previo[i][1] = ocioso;
+        int nucleo = s->n_nucleos++;
+        unsigned long long total = 0;
+        for (int campo = 0; campo < 8; campo++) total += v[campo];
+        unsigned long long ocioso = v[3] + v[4]; // ocioso + esperando disco
+        s->cpu[nucleo] = porcentaje(total, ocioso, m->previo[nucleo]);
+        m->previo[nucleo][0] = total;
+        m->previo[nucleo][1] = ocioso;
     }
     fclose(f);
     m->hay_previo = 1;
 }
 // -------------------------------------------------------------
-// Memoria total y en uso, desde /proc/meminfo. "Disponible" (MemAvailable) es lo que de verdad
-// podrian usar los programas; lo usado se calcula como total - disponible.
+// Memoria, desde /proc/meminfo: usada = total - disponible (MemAvailable: lo que de verdad podrían
+// usar los programas).
 static void leer_memoria(Salud *s) {
     s->mem_total_mb = s->mem_usada_mb = 0.0;
     FILE *f = fopen("/proc/meminfo", "r");
@@ -573,7 +538,7 @@ static void leer_memoria(Salud *s) {
     s->mem_usada_mb = (total - disp) / 1024.0;
 }
 // -------------------------------------------------------------
-// Temperatura de la CPU: el kernel la publica en milesimas de grado.
+// Temperatura de la CPU (el kernel la da en milésimas de grado).
 static double leer_temperatura(void) {
     FILE *f = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
     if (!f) return NAN;
@@ -583,7 +548,8 @@ static double leer_temperatura(void) {
     return ok ? milic / 1000.0 : NAN;
 }
 // -------------------------------------------------------------
-// Solo sysfs, sin lanzar procesos: el hilo del dashboard atiende los sockets del video.
+// Máscara de throttling (hexadecimal). Solo sysfs, sin lanzar procesos (vcgencmd): este hilo
+// también atiende los sockets del video.
 static int leer_throttled(void) {
     FILE *f = fopen("/sys/devices/platform/soc/soc:firmware/get_throttled", "r");
     if (!f) return -1;
@@ -604,24 +570,20 @@ void salud_leer(MedidorSalud *m, Salud *s) {
 
 #endif
 // -------------------------------------------------------------
-// Escribe un numero en formato JSON. JSON no admite NaN ni infinito, asi que esos valores
-// (por ejemplo, la temperatura en Windows) se escriben como null.
+// Un real en JSON; NaN e infinito (que JSON no admite) salen como null.
 static void real_json(char *dst, size_t cap, double v) {
     if (isfinite(v)) snprintf(dst, cap, "%.6g", v);
     else snprintf(dst, cap, "null");
 }
 // -------------------------------------------------------------
-// Arma el texto JSON con toda la salud, para enviarlo al navegador. Devuelve el largo
-// escrito, o -1 si no cupo en dst.
+// La salud en JSON, para el navegador.
 int salud_json(const Salud *s, char *dst, size_t cap) {
     if (cap == 0) return -1;
     size_t n = 0;
     int w;
     char b[40];
-// AGREGAR es una macro (un "copiar y pegar" que hace el preprocesador): agrega texto al final
-// de dst y, si no cabe, deja dst vacio y sale de la funcion con -1. El do { ... } while (0)
-// es el truco habitual para que una macro de varias lineas se comporte como una sola
-// instruccion. Se borra con #undef al terminar la funcion.
+// AGREGAR: agrega texto al final de dst; si no cabe, deja dst vacío y sale con -1.
+// (do { ... } while (0) hace que la macro se comporte como una sola instrucción.)
 #define AGREGAR(...)                                          \
     do {                                                      \
         w = snprintf(dst + n, cap - n, __VA_ARGS__);          \
@@ -631,11 +593,11 @@ int salud_json(const Salud *s, char *dst, size_t cap) {
         }                                                     \
         n += (size_t)w;                                       \
     } while (0)
-    int nn = s->n_nucleos < 0 ? 0 : s->n_nucleos > SALUD_NUCLEOS_MAX ? SALUD_NUCLEOS_MAX : s->n_nucleos;
-    AGREGAR("{\"n_nucleos\":%d,\"cpu\":[", nn);
-    for (int i = 0; i < nn; i++) {
-        real_json(b, sizeof b, s->cpu[i]);
-        AGREGAR("%s%s", i ? "," : "", b);
+    int n_nuc = s->n_nucleos < 0 ? 0 : s->n_nucleos > SALUD_NUCLEOS_MAX ? SALUD_NUCLEOS_MAX : s->n_nucleos;
+    AGREGAR("{\"n_nucleos\":%d,\"cpu\":[", n_nuc);
+    for (int nucleo = 0; nucleo < n_nuc; nucleo++) {
+        real_json(b, sizeof b, s->cpu[nucleo]);
+        AGREGAR("%s%s", nucleo ? "," : "", b);
     }
     AGREGAR("],\"mem_usada_mb\":");
     real_json(b, sizeof b, s->mem_usada_mb);
@@ -651,59 +613,54 @@ int salud_json(const Salud *s, char *dst, size_t cap) {
 }
 
 // ==========================================================================================
-// Servidor (antes servidor.c):
-// dashboard_sencillo.pdf, seccion "El servidor: descartar, nunca encolar" (y, para las rutas,
-// "Lo que viaja por la red" y "Los pedidos de la pagina").
-// Servidor web del dashboard (ver la seccion "Servidor" de dashboard.h, que explica la politica de "descartar, nunca
-// encolar"). Atiende al navegador: le entrega la pagina, el video en vivo, los eventos con los
-// datos del lazo y recibe sus pedidos (nivel, recuadro, comandos, ajustes, reinicios). Todo
-// corre en un solo hilo y sin esperas: en cada vuelta se revisa que sockets tienen algo que leer
-// o espacio para escribir, y se avanza un poco en cada uno.
+// 7. Servidor:
+// Atiende a los navegadores: la página, el video, los eventos de los paneles y los pedidos. Todo
+// en un hilo y sin esperas: en cada vuelta se ve qué sockets tienen algo que leer o espacio para
+// escribir, y se avanza un poco en cada uno.
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-
-// "Colas cortas tambien en el sistema".
-#define SNDBUF_CLIENTE (64 * 1024) // cola de envio del kernel por cliente
-#define PETICION_MAX 2048 // una peticion sin terminar mas larga se cierra
-// "Cuantos a la vez". Conexiones que aun no son streams (peticion en curso o respuesta unica). Si se agotan, la
-// peticion ociosa mas antigua cede su lugar (o, si no hay, la respuesta mas antigua): asi las
-// que el navegador abre por adelantado y nunca usa no bloquean a las nuevas.
+#define SNDBUF_CLIENTE (64 * 1024) // cola de envío del kernel por cliente («Colas cortas también en el sistema»)
+#define PETICION_MAX 2048          // una petición sin terminar más larga se cierra
+// Conexiones que aún no son streams (petición en curso o respuesta única), por sobre los streams.
+// Si se agotan, la petición ociosa más antigua cede su lugar: así las que el navegador abre por
+// adelantado y nunca usa no bloquean a las nuevas («Cuántos a la vez»).
 #define CONEXIONES_EXTRA 8
 // -------------------------------------------------------------
-// Trama compartida entre clientes, con cuenta de referencias: un cuadro se copia una sola vez.
+// Trama: un bloque de bytes listo para enviar (un cuadro, un evento o una respuesta).
+//   Recordemos:
+//   - refs cuenta cuántos clientes la usan: el mismo cuadro se envía a todos sin copiarlo y se
+//     libera cuando el último termina («Un cuadro, una copia»).
+//   - d[] (arreglo sin tamaño al final) es un "miembro flexible" de C: los datos van pegados a la
+//     estructura, en un solo malloc.
 typedef enum { TRAMA_OTRA = 0, TRAMA_CUADRO, TRAMA_EVENTO } ClaseTrama;
 typedef struct {
-    // Una trama es un bloque de bytes listo para enviar (un cuadro de video, un evento, una
-    // respuesta). "refs" cuenta cuantos clientes la estan usando: el mismo cuadro se manda a todos
-    // sin copiarlo, y se libera cuando el ultimo termina. "d[]" (arreglo sin tamano al final) es
-    // un "miembro flexible" de C: los datos van pegados a la estructura en un solo malloc.
     int refs;
     ClaseTrama clase;
     size_t n;
     uint8_t d[];
 } Trama;
 // -------------------------------------------------------------
-// Conexion con un navegador (peticion en curso, respuesta unica o stream):
+// Conexión con un navegador: libre, petición en curso, respuesta única o stream (video o eventos).
 typedef enum { CX_LIBRE = 0, CX_PETICION, CX_RESPUESTA, CX_VIDEO, CX_EVENTOS } TipoConexion;
 
 typedef struct {
     Sock s;
     TipoConexion tipo;
-    double t_inicio;      // instante de aceptacion (reloj_pc_ms): orden para ceder el lugar
-    char pet[PETICION_MAX];
+    double t_inicio;      // instante de aceptación (reloj_pc_ms): decide quién cede el lugar
+    char pet[PETICION_MAX]; // petición recibida hasta ahora
     size_t n_pet;
     Trama *en_curso;      // a medio enviar; nunca se interrumpe
     size_t enviados;      // bytes de en_curso ya entregados al kernel
-    Trama *siguiente;     // la proxima; publicar la reemplaza
+    Trama *siguiente;     // la próxima; publicar la reemplaza
 } Conexion;
 // -------------------------------------------------------------
 // Estado completo del servidor:
 struct Servidor {
     Sock escucha;
-    int clientes_max;     // streams simultaneos de cada tipo (video, eventos)
+    int clientes_max;     // streams simultáneos de cada tipo (video, eventos)
     int n_cx;
     Conexion *cx;
     Trama *pagina;        // respuesta completa de GET /, compartida
@@ -713,13 +670,12 @@ struct Servidor {
     char ruta_ajustes[256];
     AccionServidor accion;
     int seleccion[4], hay_seleccion;
-    int comando;          // COMANDO_*: ultimo pedido de POST /comando, sin consumir
+    int comando;          // COMANDO_*: último pedido de POST /comando, sin consumir
     EstadisticasServidor est;
-    int progreso;         // la vuelta actual de servidor_atender leyo, envio, acepto o cerro
+    int progreso;         // la vuelta actual de servidor_atender leyó, envió, aceptó o cerró algo
 };
 // -------------------------------------------------------------
 // Tramas:
-// "El servidor: descartar, nunca encolar", parrafo "Un cuadro, una copia".
 // -------------------------------------------------------------
 // Reserva una trama de n bytes con una referencia (la de quien la crea).
 static Trama *trama_nueva(size_t n, ClaseTrama clase) {
@@ -731,7 +687,7 @@ static Trama *trama_nueva(size_t n, ClaseTrama clase) {
     return t;
 }
 // -------------------------------------------------------------
-// Suelta una referencia; la ultima en soltarse libera la memoria.
+// Suelta una referencia; la última libera la memoria.
 static void trama_soltar(Trama *t) {
     if (t && --t->refs == 0) free(t);
 }
@@ -748,10 +704,9 @@ static Trama *trama_respuesta(int codigo, const char *tipo, const void *cuerpo, 
     return t;
 }
 // -------------------------------------------------------------
-// Conexiones:
-// "El servidor: descartar, nunca encolar", parrafos "Una trama en curso y una siguiente" y
-// "Cuantos a la vez".
-// Cierra la conexion y suelta sus tramas pendientes; el lugar queda libre para otra.
+// Conexiones («Una trama en curso y una siguiente»):
+// -------------------------------------------------------------
+// Cierra la conexión y suelta sus tramas; el lugar queda libre para otra.
 static void cx_cerrar(Conexion *c) {
     red_cerrar(c->s);
     trama_soltar(c->en_curso);
@@ -763,15 +718,15 @@ static void cx_cerrar(Conexion *c) {
     c->enviados = 0;
 }
 // -------------------------------------------------------------
-// Cuantas conexiones abiertas hay de un tipo (por ejemplo, clientes de video).
+// Cuántas conexiones abiertas hay de un tipo.
 static int contar(const Servidor *s, TipoConexion tipo) {
     int n = 0;
     for (int i = 0; i < s->n_cx; i++) n += s->cx[i].tipo == tipo;
     return n;
 }
 // -------------------------------------------------------------
-// Lo que guarda el servidor para un cliente (lo que falta de en curso mas la siguiente) y,
-// aparte, la cola del kernel cuando el sistema la informa.
+// Actualiza los máximos de cola: lo que guarda el servidor por cliente (resto de la en curso + la
+// siguiente) y, aparte, la cola del kernel si el sistema la informa.
 static void actualizar_cola_max(Servidor *s) {
     for (int i = 0; i < s->n_cx; i++) {
         const Conexion *c = &s->cx[i];
@@ -785,9 +740,12 @@ static void actualizar_cola_max(Servidor *s) {
     }
 }
 // -------------------------------------------------------------
-// Entrega t a c. Reemplaza la trama sin empezar: la en curso si es de la misma clase y aun no
-// salio ningun byte (la cabecera HTTP del stream no se pisa), si no la siguiente. La
-// reemplazada se cuenta en *descartados. Con en curso sin empezar, la siguiente esta vacia.
+// Entrega la trama t a la conexión c, aplicando "descartar, nunca encolar".
+//   Recordemos:
+//   - Sin trama en curso: t pasa a ser la en curso.
+//   - Si la en curso es de la misma clase y aún no sale ningún byte, t la reemplaza (así nunca se
+//     pisa la cabecera HTTP del stream). Si no, t reemplaza a la siguiente.
+//   - La reemplazada se cuenta en *descartados.
 static void encolar(Conexion *c, Trama *t, long *descartados) {
     t->refs++;
     if (!c->en_curso) {
@@ -804,7 +762,7 @@ static void encolar(Conexion *c, Trama *t, long *descartados) {
     *destino = t;
 }
 // -------------------------------------------------------------
-// Respuesta unica: se envia y despues se cierra la conexion.
+// Respuesta única: se envía y después se cierra la conexión.
 static void responder(Conexion *c, Trama *t) {
     if (!t) {
         cx_cerrar(c);
@@ -812,19 +770,18 @@ static void responder(Conexion *c, Trama *t) {
     }
     c->tipo = CX_RESPUESTA;
     encolar(c, t, NULL);
-    trama_soltar(t);
+    trama_soltar(t); // ahora la referencia es de la conexión
 }
 // -------------------------------------------------------------
-// Respuesta corta en JSON con el nivel vigente (la usa POST /nivel).
+// Respuesta JSON con el nivel vigente (para POST /nivel).
 static void responder_json(Conexion *c, int codigo, int nivel) {
     char cuerpo[32];
     int n = snprintf(cuerpo, sizeof cuerpo, "{\"nivel\":%d}", nivel);
     responder(c, trama_respuesta(codigo, "application/json", cuerpo, (size_t)n));
 }
 // -------------------------------------------------------------
-// Convierte la conexion en un "stream": una respuesta que nunca termina, por la que se van
-// mandando cuadros (video) o eventos. Si ya hay demasiados clientes de ese tipo, responde
-// 503 ("servicio no disponible").
+// Convierte la conexión en un stream: una respuesta sin fin por la que van saliendo cuadros o
+// eventos. Si ya hay demasiados clientes de ese tipo, responde 503.
 static void abrir_stream(Servidor *s, Conexion *c, TipoConexion tipo, const char *contenido) {
     if (contar(s, tipo) >= s->clientes_max) {
         static const char cuerpo[] = "demasiados clientes\n";
@@ -844,20 +801,17 @@ static void abrir_stream(Servidor *s, Conexion *c, TipoConexion tipo, const char
     trama_soltar(t);
 }
 // -------------------------------------------------------------
-// Los pedidos de la pagina:
-// Seccion "Los pedidos de la pagina": se revisan, se anotan en el Servidor y se responde; el
-// lazo los lee con servidor_*_pedida (por el publicador). Van antes de procesar, que los usa.
-// POST /nivel: el navegador pide cambiar el nivel de operacion. Solo se anota el pedido; el
-// lazo lo lee con servidor_nivel_pedido y decide. Si el nivel esta bloqueado responde 409 (es el
-// unico POST que mira el candado: la parada y los reinicios valen tambien en el nivel 4).
+// Los pedidos de la página («Los pedidos de la página»):
+// Se revisan, se anotan en el Servidor y se responde; el lazo los consume con servidor_*_pedid*.
+// -------------------------------------------------------------
+// POST /nivel: un dígito 0..3. Rechazado con 409 si el nivel está bloqueado.
 static void pedir_nivel(Servidor *s, Conexion *c, const char *cuerpo, size_t n) {
     if (s->bloqueado) {
         responder_json(c, 409, s->nivel);
         return;
     }
-    // Un digito 0..3, admitiendo espacios o un fin de linea detras.
     int valido = n >= 1 && cuerpo[0] >= '0' && cuerpo[0] <= '3';
-    for (size_t i = 1; valido && i < n; i++)
+    for (size_t i = 1; valido && i < n; i++) // detrás solo se admiten espacios o fin de línea
         valido = cuerpo[i] == ' ' || cuerpo[i] == '\r' || cuerpo[i] == '\n' || cuerpo[i] == '\t';
     if (!valido) {
         responder_json(c, 400, s->nivel);
@@ -868,12 +822,12 @@ static void pedir_nivel(Servidor *s, Conexion *c, const char *cuerpo, size_t n) 
     responder_json(c, 200, s->nivel_pedido);
 }
 // -------------------------------------------------------------
-// 1 si la linea [a, a+n) es una clave de la lista blanca, "=" y un valor de caracteres seguros
-// (letras, digitos, espacio y _.,+-); sin comillas ni saltos que puedan romper el .ini.
+// 1 si la línea [a, a+n) es "clave=valor" con la clave en la lista blanca y el valor de caracteres
+// seguros (letras, dígitos, espacio y _.,+-): sin comillas ni saltos que rompan el .ini.
 static int linea_ajuste_valida(const char *a, size_t n) {
     const char *igual = memchr(a, '=', n);
     if (!igual) return 0;
-    size_t nk = (size_t)(igual - a);
+    size_t nk = (size_t)(igual - a); // largo de la clave
     int conocida = 0;
     for (int i = 0; PARAMS_CLAVES_AJUSTE[i]; i++)
         conocida |= strlen(PARAMS_CLAVES_AJUSTE[i]) == nk && memcmp(PARAMS_CLAVES_AJUSTE[i], a, nk) == 0;
@@ -885,19 +839,19 @@ static int linea_ajuste_valida(const char *a, size_t n) {
     return 1;
 }
 // -------------------------------------------------------------
-// POST /ajustes: valida todas las lineas y, solo si todas valen, escribe el archivo entero de
-// una vez (temporal + rename: un corte de luz deja el archivo viejo o el nuevo, nunca uno a medias).
+// POST /ajustes: valida todas las líneas y, solo si todas valen, escribe el archivo de una vez
+// (temporal + rename: un corte de luz deja el archivo viejo o el nuevo, nunca uno a medias).
 static void guardar_ajustes(Servidor *s, Conexion *c, const char *cuerpo, size_t n) {
     static const char malo[] = "ajuste invalido\n", fallo[] = "no se pudo escribir\n", ok[] = "ok\n";
-    for (size_t i = 0; i < n;) {
-        size_t j = i;
-        while (j < n && cuerpo[j] != '\n') j++;
-        size_t fin = j > i && cuerpo[j - 1] == '\r' ? j - 1 : j;
-        if (fin > i && !linea_ajuste_valida(cuerpo + i, fin - i)) {
+    for (size_t inicio = 0; inicio < n;) { // línea por línea
+        size_t salto = inicio;
+        while (salto < n && cuerpo[salto] != '\n') salto++;
+        size_t fin = salto > inicio && cuerpo[salto - 1] == '\r' ? salto - 1 : salto; // sin el \r
+        if (fin > inicio && !linea_ajuste_valida(cuerpo + inicio, fin - inicio)) {
             responder(c, trama_respuesta(400, "text/plain", malo, sizeof malo - 1));
             return;
         }
-        i = j + 1;
+        inicio = salto + 1;
     }
     char tmp[sizeof s->ruta_ajustes + 8];
     snprintf(tmp, sizeof tmp, "%s.tmp", s->ruta_ajustes);
@@ -905,7 +859,7 @@ static void guardar_ajustes(Servidor *s, Conexion *c, const char *cuerpo, size_t
     int bien = f && fwrite(cuerpo, 1, n, f) == n && fflush(f) == 0;
     if (f && fclose(f) != 0) bien = 0;
 #ifdef _WIN32
-    remove(s->ruta_ajustes);  // en Windows rename no reemplaza; en Linux si, y de forma atomica
+    remove(s->ruta_ajustes);  // en Windows rename no reemplaza; en Linux sí, y de forma atómica
 #endif
     if (!bien || rename(tmp, s->ruta_ajustes) != 0) {
         responder(c, trama_respuesta(500, "text/plain", fallo, sizeof fallo - 1));
@@ -915,10 +869,10 @@ static void guardar_ajustes(Servidor *s, Conexion *c, const char *cuerpo, size_t
     responder(c, trama_respuesta(200, "text/plain", ok, sizeof ok - 1));
 }
 // -------------------------------------------------------------
-// POST /reiniciar: cuerpo "programa", "pi", "nivel4" o "apagar" (AccionServidor, dashboard.h).
+// POST /reiniciar: "programa", "pi", "nivel4" o "apagar" (AccionServidor).
 static void pedir_reinicio(Servidor *s, Conexion *c, const char *cuerpo, size_t n) {
     static const char malo[] = "programa, pi, apagar o nivel4\n", ok[] = "ok\n";
-    while (n && (cuerpo[n - 1] == '\n' || cuerpo[n - 1] == '\r' || cuerpo[n - 1] == ' ')) n--;
+    while (n && (cuerpo[n - 1] == '\n' || cuerpo[n - 1] == '\r' || cuerpo[n - 1] == ' ')) n--; // sin espacios finales
     if (n == 8 && memcmp(cuerpo, "programa", 8) == 0) s->accion = ACCION_REINICIAR_PROGRAMA;
     else if (n == 2 && memcmp(cuerpo, "pi", 2) == 0) s->accion = ACCION_REINICIAR_PI;
     else if (n == 6 && memcmp(cuerpo, "nivel4", 6) == 0) s->accion = ACCION_NIVEL4;
@@ -936,10 +890,10 @@ static void pedir_seleccion(Servidor *s, Conexion *c, const char *cuerpo, size_t
     char txt[64];
     int r[4], fin = 0;
     const size_t m = n < sizeof txt - 1 ? n : sizeof txt - 1;
-    memcpy(txt, cuerpo, m);
+    memcpy(txt, cuerpo, m); // copia con terminador, para sscanf
     txt[m] = '\0';
     int valido = n < sizeof txt && sscanf(txt, "%d %d %d %d %n", &r[0], &r[1], &r[2], &r[3], &fin) == 4 &&
-                 txt[fin] == '\0';
+                 txt[fin] == '\0'; // nada más después de los cuatro números
     for (int i = 0; valido && i < 4; i++)
         valido = r[i] >= 0 && r[i] <= 65535;
     if (!valido || r[2] == 0 || r[3] == 0) {
@@ -951,7 +905,7 @@ static void pedir_seleccion(Servidor *s, Conexion *c, const char *cuerpo, size_t
     responder(c, trama_respuesta(200, "text/plain", ok, sizeof ok - 1));
 }
 // -------------------------------------------------------------
-// POST /comando: "parar", "reiniciar", "olvidar" o "cero" (ver dashboard.h).
+// POST /comando: "parar", "reiniciar", "olvidar" o "cero" (en el orden de COMANDO_*).
 static void pedir_comando(Servidor *s, Conexion *c, const char *cuerpo, size_t n) {
     static const char malo[] = "parar, reiniciar, olvidar o cero\n", ok[] = "ok\n";
     static const char *const palabras[] = {"parar", "reiniciar", "olvidar", "cero"};
@@ -965,11 +919,10 @@ static void pedir_comando(Servidor *s, Conexion *c, const char *cuerpo, size_t n
     responder(c, trama_respuesta(400, "text/plain", malo, sizeof malo - 1));
 }
 // -------------------------------------------------------------
-// Lo que viaja por la red:
-// Seccion "Lo que viaja por la red" (rutas) y "El servidor: descartar, nunca encolar",
-// parrafo "Sin esperas" (leer y enviar sin bloquear).
-// Atiende una peticion completa segun su ruta (ver la lista de rutas en dashboard.h). Lo que
-// venga despues de "?" en la ruta se ignora (el navegador lo usa para evitar su cache).
+// Leer y enviar («Lo que viaja por la red» y «Sin esperas»):
+// -------------------------------------------------------------
+// Atiende una petición completa según su ruta (lista en dashboard.h). Lo que venga después de "?"
+// se ignora (el navegador lo usa para evitar su caché).
 static void procesar(Servidor *s, Conexion *c, const Peticion *p) {
     char ruta[sizeof p->ruta];
     strcpy(ruta, p->ruta);
@@ -978,7 +931,7 @@ static void procesar(Servidor *s, Conexion *c, const Peticion *p) {
     int get = strcmp(p->metodo, "GET") == 0, post = strcmp(p->metodo, "POST") == 0;
 
     if (get && strcmp(ruta, "/") == 0) {
-        s->pagina->refs++;
+        s->pagina->refs++; // responder suelta una referencia: la página compartida debe seguir viva
         responder(c, s->pagina);
     } else if (get && strcmp(ruta, "/video") == 0) {
         abrir_stream(s, c, CX_VIDEO, "application/octet-stream");
@@ -1007,11 +960,12 @@ static void procesar(Servidor *s, Conexion *c, const Peticion *p) {
     }
 }
 // -------------------------------------------------------------
-// Lee lo disponible. Mientras la peticion no esta completa la acumula y, al completarse, la
-// atiende; despues de eso, lo que llegue se descarta. Devuelve 0 si el cliente cerro, fallo
-// o mando una peticion demasiado larga (ya cerrado aqui).
+// Lee lo disponible: acumula la petición hasta que esté completa y la atiende; después, lo que
+// llegue se descarta. Devuelve 0 si la conexión se cerró (el cliente cerró, falló o mandó una
+// petición demasiado larga).
 static int leer(Servidor *s, Conexion *c) {
     for (;;) {
+        // Ya atendida: se lee y se descarta (solo interesa notar el cierre).
         if (c->tipo != CX_PETICION) {
             char basura[512];
             long r = red_recibir(c->s, basura, sizeof basura);
@@ -1023,6 +977,7 @@ static int leer(Servidor *s, Conexion *c) {
             if (r == 0) return 1;
             continue;
         }
+        // Petición en curso: acumular y analizar.
         if (c->n_pet == PETICION_MAX) {
             cx_cerrar(c);
             return 0;
@@ -1040,20 +995,20 @@ static int leer(Servidor *s, Conexion *c) {
         if (h == HTTP_MAL) {
             static const char cuerpo[] = "peticion invalida\n";
             responder(c, trama_respuesta(400, "text/plain", cuerpo, sizeof cuerpo - 1));
-        } else if (h == HTTP_LISTA && c->n_pet >= p.largo_cabecera + p.largo_cuerpo) {
+        } else if (h == HTTP_LISTA && c->n_pet >= p.largo_cabecera + p.largo_cuerpo) { // llegó el cuerpo
             procesar(s, c, &p);
-        } else if (h == HTTP_LISTA && p.largo_cabecera + p.largo_cuerpo > PETICION_MAX) {
+        } else if (h == HTTP_LISTA && p.largo_cabecera + p.largo_cuerpo > PETICION_MAX) { // no cabría
             cx_cerrar(c);
             return 0;
         }
-        // Atendida la peticion, lo que siga (incluido un cierre) se ve en la proxima vuelta:
-        // asi la respuesta alcanza a salir si el cliente solo cerro su lado de escritura.
+        // Atendida, lo que siga (incluido un cierre) se ve en la próxima vuelta: así la respuesta
+        // alcanza a salir si el cliente solo cerró su lado de escritura.
         if (c->tipo != CX_PETICION) return 1;
     }
 }
 // -------------------------------------------------------------
-// Envia lo que quepa sin bloquear. Al terminar la trama en curso pasa a la siguiente; una
-// respuesta unica ya enviada se cierra.
+// Envía lo que quepa sin bloquear. Al terminar la trama en curso pasa a la siguiente; una respuesta
+// única ya enviada se cierra.
 static void enviar(Servidor *s, Conexion *c) {
     while (c->en_curso) {
         Trama *t = c->en_curso;
@@ -1063,9 +1018,10 @@ static void enviar(Servidor *s, Conexion *c) {
             cx_cerrar(c);
             return;
         }
-        if (r == 0) return;
+        if (r == 0) return; // la cola del sistema está llena: se sigue en otra vuelta
         c->enviados += (size_t)r;
         if (c->enviados < t->n) continue;
+        // Trama completa: pasa la siguiente.
         if (t->clase == TRAMA_CUADRO) s->est.cuadros_enviados++;
         trama_soltar(t);
         c->en_curso = c->siguiente;
@@ -1075,9 +1031,9 @@ static void enviar(Servidor *s, Conexion *c) {
     if (c->tipo == CX_RESPUESTA) cx_cerrar(c);
 }
 // -------------------------------------------------------------
-// Conexiones nuevas:
-// "El servidor: descartar, nunca encolar", parrafo "Cuantos a la vez": lugares de paso.
-// La conexion mas antigua del tipo dado, o -1.
+// Conexiones nuevas («Cuántos a la vez»):
+// -------------------------------------------------------------
+// La conexión más antigua del tipo dado, o -1.
 static int mas_antigua(const Servidor *s, TipoConexion tipo) {
     int viejo = -1;
     for (int i = 0; i < s->n_cx; i++)
@@ -1086,9 +1042,9 @@ static int mas_antigua(const Servidor *s, TipoConexion tipo) {
     return viejo;
 }
 // -------------------------------------------------------------
-// Lugar para una conexion ya aceptada: uno libre o, si no hay, el de la peticion ociosa mas
-// antigua y, en ultimo caso, el de la respuesta en curso mas antigua, que se cierran. -1 si
-// todos son streams (no ocurre: hay CONEXIONES_EXTRA lugares por sobre los streams).
+// Lugar para una conexión nueva, de mejor a peor: uno libre, el de la petición ociosa más antigua
+// o el de la respuesta más antigua (estos dos se cierran). -1 si todos son streams (no ocurre: hay
+// CONEXIONES_EXTRA lugares por sobre los streams).
 static int lugar_libre(Servidor *s) {
     for (int i = 0; i < s->n_cx; i++)
         if (s->cx[i].tipo == CX_LIBRE) return i;
@@ -1098,7 +1054,7 @@ static int lugar_libre(Servidor *s) {
     return i;
 }
 // -------------------------------------------------------------
-// Acepta las conexiones nuevas que esten esperando y les asigna un lugar.
+// Acepta las conexiones que estén esperando y les asigna un lugar.
 static void aceptar(Servidor *s) {
     for (;;) {
         Sock n = red_aceptar(s->escucha);
@@ -1115,16 +1071,16 @@ static void aceptar(Servidor *s) {
         c->tipo = CX_PETICION;
         c->t_inicio = reloj_pc_ms();
         c->n_pet = 0;
-        // La peticion suele llegar junto con la conexion: se atiende en esta misma vuelta.
-        if (leer(s, c) && c->en_curso) enviar(s, c);
+        if (leer(s, c) && c->en_curso) enviar(s, c); // la petición suele llegar con la conexión
     }
 }
 // -------------------------------------------------------------
-// Interfaz ("El servidor: descartar, nunca encolar"):
+// Interfaz:
 // -------------------------------------------------------------
-// Crea el servidor: abre el puerto de escucha y prepara la pagina (que ya viene embebida en
-// el programa como un arreglo de bytes). Devuelve NULL si no pudo abrir el puerto.
+// Crea el servidor: valida los parámetros, abre el puerto y prepara la página (embebida en el
+// programa como un arreglo de bytes).
 Servidor *servidor_crear(const ParamsDashboard *p, const uint8_t *pagina, size_t n_pagina) {
+    // 1. Validaciones:
     if (p->puerto < 1 || p->puerto > 65535) {
         fprintf(stderr, "dashboard: puerto %d fuera de 1..65535\n", p->puerto);
         return NULL;
@@ -1142,6 +1098,7 @@ Servidor *servidor_crear(const ParamsDashboard *p, const uint8_t *pagina, size_t
         fprintf(stderr, "dashboard: no se pudo iniciar la red\n");
         return NULL;
     }
+    // 2. Memoria, página y escucha (lugares: video + eventos de cada cliente + los extra):
     Servidor *s = calloc(1, sizeof *s);
     if (s) {
         s->n_cx = 2 * p->clientes_max + CONEXIONES_EXTRA;
@@ -1150,6 +1107,7 @@ Servidor *servidor_crear(const ParamsDashboard *p, const uint8_t *pagina, size_t
         snprintf(s->ruta_ajustes, sizeof s->ruta_ajustes, "%s", p->ajustes);
         s->escucha = red_escuchar(p->escucha, p->puerto);
     }
+    // 3. Si algo falló, se libera lo que alcanzó a crearse:
     if (!s || !s->cx || !s->pagina || s->escucha == SOCK_NULO) {
         if (s && s->escucha == SOCK_NULO)
             fprintf(stderr, "dashboard: no se pudo escuchar en %s:%d (puerto ocupado?)\n",
@@ -1182,10 +1140,13 @@ void servidor_destruir(Servidor *s) {
     red_terminar();
 }
 // -------------------------------------------------------------
-// Una vuelta del servidor: espera como maximo espera_ms a que algun socket este listo y
-// avanza en cada uno (leer peticiones, enviar lo pendiente, aceptar conexiones nuevas).
-// Devuelve 1 si hubo progreso.
+// Una vuelta del servidor.
+//   Recordemos el flujo:
+//   1. Arma la lista de sockets que interesan: la escucha y cada conexión abierta.
+//   2. Espera (poll) a lo más espera_ms a que alguno esté listo.
+//   3. Avanza en cada conexión (leer y enviar) y después acepta las nuevas.
 int servidor_atender(Servidor *s, int espera_ms) {
+    // 1. Lista de sockets (idx: a qué conexión corresponde cada uno; -1 = la escucha):
     SockEspera v[RED_ESPERA_MAX];
     int idx[RED_ESPERA_MAX];
     int nv = 0;
@@ -1194,16 +1155,16 @@ int servidor_atender(Servidor *s, int espera_ms) {
     for (int i = 0; i < s->n_cx; i++) {
         Conexion *c = &s->cx[i];
         if (c->tipo == CX_LIBRE) continue;
-        // Escribir solo si hay algo que enviar; leer siempre, para notar el cierre.
-        v[nv] = (SockEspera){ c->s, 1, c->en_curso != NULL, 0, 0, 0 };
+        v[nv] = (SockEspera){ c->s, 1, c->en_curso != NULL, 0, 0, 0 }; // leer siempre (para notar el cierre); escribir si hay algo
         idx[nv++] = i;
     }
+    // 2. Espera:
     s->progreso = 0;
     if (red_esperar(v, nv, espera_ms) <= 0) {
         actualizar_cola_max(s);
         return 0;
     }
-    // Primero los clientes ya conocidos (aceptar puede reciclar un lugar de la lista).
+    // 3. Primero los clientes ya conocidos (aceptar puede reciclar un lugar de la lista):
     for (int k = 1; k < nv; k++) {
         Conexion *c = &s->cx[idx[k]];
         int era_peticion = c->tipo == CX_PETICION;
@@ -1215,41 +1176,37 @@ int servidor_atender(Servidor *s, int espera_ms) {
                 continue;
             }
         }
-        // Una peticion recien atendida intenta enviar su respuesta en esta misma vuelta.
-        if (c->en_curso && (v[k].puede_escribir || era_peticion)) enviar(s, c);
+        if (c->en_curso && (v[k].puede_escribir || era_peticion)) enviar(s, c); // una petición recién atendida responde ya
     }
     if (v[0].puede_leer) aceptar(s);
     actualizar_cola_max(s);
     return s->progreso;
 }
 // -------------------------------------------------------------
-// Contadores del servidor (clientes, cuadros descartados, cola maxima), para el evento de los
-// paneles (publicador.cpp, panel Latencia de la pagina).
+// Contadores del servidor, para el panel Latencia.
 void servidor_estadisticas(const Servidor *s, EstadisticasServidor *e) {
     *e = s->est;
     e->clientes_video = contar(s, CX_VIDEO);
     e->clientes_eventos = contar(s, CX_EVENTOS);
 }
 // -------------------------------------------------------------
-// "Lo que viaja por la red": publicar cuadros (con su cabecera TRT1) y eventos, y /sistema.
+// Publicar:
 // -------------------------------------------------------------
-// Cabecera de 12 bytes de cada cuadro del stream de video: la marca "TRT1", el largo de los
-// metadatos y el largo del JPEG, en 4 bytes cada uno con el byte menos significativo primero.
-// Con eso el navegador sabe donde termina cada parte.
+// Cabecera de 12 bytes de cada cuadro de /video: "TRT1" y los largos de los metadatos y del JPEG
+// (4 bytes cada uno, el menos significativo primero). Con ella el navegador separa las partes.
 size_t trama_video_cabecera(uint8_t dst[12], uint32_t n_meta, uint32_t n_jpeg) {
     memcpy(dst, "TRT1", 4);
-    for (int i = 0; i < 4; i++) {
-        dst[4 + i] = (uint8_t)(n_meta >> (8 * i));
-        dst[8 + i] = (uint8_t)(n_jpeg >> (8 * i));
+    for (int byte = 0; byte < 4; byte++) {
+        dst[4 + byte] = (uint8_t)(n_meta >> (8 * byte));
+        dst[8 + byte] = (uint8_t)(n_jpeg >> (8 * byte));
     }
     return 12;
 }
-
-// Publica un cuadro de video (metadatos + JPEG) a todos los clientes de video. Se arma una
-// sola trama y cada cliente recibe una referencia a ella.
+// -------------------------------------------------------------
+// Un cuadro (metadatos + JPEG) para todos los clientes de video: una sola trama, compartida.
 void servidor_publicar_cuadro(Servidor *s, const char *meta, uint32_t n_meta, const uint8_t *jpeg,
                               uint32_t n_jpeg) {
-    if (contar(s, CX_VIDEO) == 0) return;
+    if (contar(s, CX_VIDEO) == 0) return; // nadie mirando: ni se copia
     Trama *t = trama_nueva(12 + (size_t)n_meta + n_jpeg, TRAMA_CUADRO);
     if (!t) return;
     trama_video_cabecera(t->d, n_meta, n_jpeg);
@@ -1261,8 +1218,8 @@ void servidor_publicar_cuadro(Servidor *s, const char *meta, uint32_t n_meta, co
     actualizar_cola_max(s);
 }
 // -------------------------------------------------------------
-// Publica un evento (texto JSON) a todos los clientes de eventos, en el formato SSE
-// ("data: ...\n\n") que el navegador lee con EventSource.
+// Un evento JSON para todos los clientes de eventos, en formato SSE ("data: ...\n\n"), que el
+// navegador lee con EventSource.
 void servidor_publicar_evento(Servidor *s, const char *json, size_t n) {
     if (contar(s, CX_EVENTOS) == 0) return;
     static const char ini[] = "data: ", fin[] = "\n\n";
@@ -1270,7 +1227,7 @@ void servidor_publicar_evento(Servidor *s, const char *json, size_t n) {
     Trama *t = trama_nueva(ni + n + nf, TRAMA_EVENTO);
     if (!t) return;
     memcpy(t->d, ini, ni);
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++) // un salto de línea cortaría el evento en dos
         t->d[ni + i] = (json[i] == '\n' || json[i] == '\r') ? ' ' : (uint8_t)json[i];
     memcpy(t->d + ni + n, fin, nf);
     for (int i = 0; i < s->n_cx; i++)
@@ -1287,15 +1244,15 @@ void servidor_fijar_sistema(Servidor *s, const char *json, size_t n) {
     s->sistema = t;
 }
 // -------------------------------------------------------------
-// "Los pedidos de la pagina": nivel vigente y pedidos que consume el lazo.
+// Pedidos que consume el lazo:
 // -------------------------------------------------------------
-// El lazo informa el nivel vigente y si esta bloqueado, para responder a la pagina.
+// El lazo informa el nivel vigente y si está bloqueado.
 void servidor_fijar_nivel(Servidor *s, int nivel, int bloqueado) {
     s->nivel = nivel;
     s->bloqueado = bloqueado;
 }
 // -------------------------------------------------------------
-// Devuelve 1 (y el nivel) si la pagina pidio un cambio desde la ultima consulta.
+// 1 (y el nivel) si la página pidió un cambio desde la última consulta.
 int servidor_nivel_pedido(Servidor *s, int *nivel) {
     if (!s->hay_pedido) return 0;
     s->hay_pedido = 0;
@@ -1303,14 +1260,14 @@ int servidor_nivel_pedido(Servidor *s, int *nivel) {
     return 1;
 }
 // -------------------------------------------------------------
-// Devuelve la ultima accion pedida por la pagina y la consume.
+// La última acción pedida; la consume.
 AccionServidor servidor_accion_pedida(Servidor *s) {
     AccionServidor a = s->accion;
     s->accion = ACCION_NINGUNA;
     return a;
 }
 // -------------------------------------------------------------
-// Devuelve el ultimo recuadro pedido por la pagina y lo consume.
+// El último recuadro pedido; lo consume.
 int servidor_seleccion_pedida(Servidor *s, int r[4]) {
     if (!s->hay_seleccion) return 0;
     s->hay_seleccion = 0;
@@ -1318,7 +1275,7 @@ int servidor_seleccion_pedida(Servidor *s, int r[4]) {
     return 1;
 }
 // -------------------------------------------------------------
-// Devuelve el ultimo comando pedido por la pagina y lo consume.
+// El último comando pedido; lo consume.
 int servidor_comando_pedido(Servidor *s) {
     const int p = s->comando;
     s->comando = COMANDO_NINGUNO;
@@ -1326,26 +1283,23 @@ int servidor_comando_pedido(Servidor *s) {
 }
 
 // ==========================================================================================
-// Datos de un cuadro (antes datos_cuadro.c):
-// dashboard_sencillo.pdf, seccion "Los datos de un cuadro".
-// Datos de un cuadro para el dashboard (ver dashboard.h): todo lo que se sabe de un cuadro
-// de video (deteccion, estimacion del EKF, plan del MPC, comunicacion, tiempos) se guarda en
-// la estructura DatosCuadro y aqui se convierte a texto JSON para mandarlo al navegador.
-// JSON es el formato de texto {"clave": valor, ...} que JavaScript entiende directamente.
+// 8. Datos de un cuadro:
+// DatosCuadro a JSON ({"clave": valor, ...}, el formato que JavaScript lee directamente).
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-// Escritor con largo acumulado: tras un desborde ya no escribe y deja ok = 0.
+// -------------------------------------------------------------
+// Escritor de texto con largo acumulado. Tras un desborde deja ok = 0 y ya no escribe: así no hay
+// que revisar cada llamada, solo ok al final.
 typedef struct {
     char *dst;
     size_t cap, n;
     int ok;
 } Esc;
 // -------------------------------------------------------------
-// Agrega len bytes al final del texto. Si no caben, marca el escritor como fallido y, desde
-// ahi, las demas escrituras no hacen nada (asi no hay que revisar cada llamada).
+// Agrega len bytes al final (si caben, con el terminador).
 static void esc_crudo(Esc *e, const char *s, size_t len) {
     if (!e->ok) return;
     if (e->n + len + 1 > e->cap) {
@@ -1357,16 +1311,13 @@ static void esc_crudo(Esc *e, const char *s, size_t len) {
     e->dst[e->n] = '\0';
 }
 // -------------------------------------------------------------
-// Variantes del escritor: texto, entero y real. Un real que no es finito (NaN = "no hay
-// dato") se escribe como null, porque JSON no tiene NaN.
+// Texto, entero y real. Un real no finito (NaN = "sin dato") sale como null: JSON no tiene NaN.
 static void esc_txt(Esc *e, const char *s) { esc_crudo(e, s, strlen(s)); }
-// -------------------------------------------------------------
 static void esc_ent(Esc *e, long long v) {
     char b[32];
     int n = snprintf(b, sizeof b, "%lld", v);
     esc_crudo(e, b, (size_t)n);
 }
-// -------------------------------------------------------------
 static void esc_real(Esc *e, double v) {
     if (!isfinite(v)) {
         esc_txt(e, "null");
@@ -1377,8 +1328,8 @@ static void esc_real(Esc *e, double v) {
     esc_crudo(e, b, (size_t)n);
 }
 // -------------------------------------------------------------
-// Instante absoluto en ms desde el arranque: %.3f conserva el microsegundo con valores de
-// hasta 1e15; mas alla (no es un instante real) se cae a %.6g para acotar el largo.
+// Instante absoluto en ms: %.3f conserva el microsegundo hasta 1e15; más allá (no es un instante
+// real) se usa %.6g para acotar el largo.
 static void esc_tiempo(Esc *e, double v) {
     if (!isfinite(v)) {
         esc_txt(e, "null");
@@ -1393,7 +1344,7 @@ static void esc_tiempo(Esc *e, double v) {
     esc_crudo(e, b, (size_t)n);
 }
 // -------------------------------------------------------------
-// Cadena JSON con comillas; escapa comillas, barra y caracteres de control.
+// Cadena JSON entre comillas; escapa comillas, barra invertida y caracteres de control.
 static void esc_cad(Esc *e, const char *s, size_t max) {
     esc_crudo(e, "\"", 1);
     for (size_t i = 0; i < max && s[i]; i++) {
@@ -1419,29 +1370,24 @@ static void esc_cad(Esc *e, const char *s, size_t max) {
     esc_crudo(e, "\"", 1);
 }
 // -------------------------------------------------------------
-// Escribe ,"clave": antes de un valor. Las funciones k_* que siguen combinan la clave con su
-// valor: k_ent (entero), k_real (real), k_cad (texto) y k_arr (arreglo de reales).
+// ,"clave": antes de un valor. Las k_* combinan la clave con su valor: entero, real, texto o arreglo.
 static void clave(Esc *e, const char *k) {
     esc_txt(e, ",\"");
     esc_txt(e, k);
     esc_txt(e, "\":");
 }
-// -------------------------------------------------------------
 static void k_ent(Esc *e, const char *k, long long v) {
     clave(e, k);
     esc_ent(e, v);
 }
-// -------------------------------------------------------------
 static void k_real(Esc *e, const char *k, double v) {
     clave(e, k);
     esc_real(e, v);
 }
-// -------------------------------------------------------------
 static void k_cad(Esc *e, const char *k, const char *s, size_t max) {
     clave(e, k);
     esc_cad(e, s, max);
 }
-// -------------------------------------------------------------
 static void k_arr(Esc *e, const char *k, const double *v, int n) {
     clave(e, k);
     esc_txt(e, "[");
@@ -1452,25 +1398,23 @@ static void k_arr(Esc *e, const char *k, const double *v, int n) {
     esc_txt(e, "]");
 }
 // -------------------------------------------------------------
-// Deja un DatosCuadro "vacio": enteros en 0 y reales en NaN. NaN significa "este cuadro no
-// tiene ese dato" (por ejemplo, sin deteccion no hay z), y el navegador lo recibe como null.
-// El arreglo "reales" guarda las direcciones de los campos reales para ponerlos todos en NaN
-// con un solo ciclo.
+// Deja un DatosCuadro sin datos: enteros en 0 y reales en NaN (el navegador los recibe como null).
+// reales[] junta las direcciones de los campos reales sueltos para ponerlos en NaN en un ciclo.
 void datos_cuadro_vaciar(DatosCuadro *d) {
     memset(d, 0, sizeof *d);
     double *reales[] = {&d->t_captura_ms, &d->sigma, &d->confianza, &d->nis, &d->nis_ref, &d->chi2_puerta, &d->phi_k,
                         &d->ms_mpc, &d->ms_qp, &d->ms_plan, &d->ms_percepcion, &d->ms_ctl, &d->us_publicar, &d->edad_cert};
     for (size_t i = 0; i < sizeof reales / sizeof reales[0]; i++) *reales[i] = NAN;
-    for (int i = 0; i < 2; i++) d->z[i] = d->s_hat[i] = d->s_obj[i] = d->centro[i] = NAN;
-    for (int i = 0; i < 2; i++) d->esp_q[i] = d->esp_qd[i] = d->s_cert[i] = NAN;
-    for (int i = 0; i < 4; i++) d->ventana[i] = d->S[i] = NAN;
-    for (int i = 0; i < DC_HORIZONTE; i++) d->horizonte[i][0] = d->horizonte[i][1] = NAN;
+    for (int eje = 0; eje < 2; eje++) d->z[eje] = d->s_hat[eje] = d->s_obj[eje] = d->centro[eje] = NAN;
+    for (int eje = 0; eje < 2; eje++) d->esp_q[eje] = d->esp_qd[eje] = d->s_cert[eje] = NAN;
+    for (int k = 0; k < 4; k++) d->ventana[k] = d->S[k] = NAN;
+    for (int nodo = 0; nodo < DC_HORIZONTE; nodo++) d->horizonte[nodo][0] = d->horizonte[nodo][1] = NAN;
 }
 // -------------------------------------------------------------
-// Convierte el cuadro completo a JSON. Devuelve el largo escrito, o -1 si no cupo en dst.
-// El orden de las claves no importa para el navegador, pero se agrupan por tema.
+// El cuadro completo en JSON, con las claves agrupadas por tema (al navegador no le importa el orden).
 int datos_cuadro_json(const DatosCuadro *d, char *dst, size_t cap) {
     Esc e = {dst, cap, 0, cap > 0};
+    // General:
     esc_txt(&e, "{\"k\":");
     esc_ent(&e, d->k);
     clave(&e, "t_captura_ms");
@@ -1480,13 +1424,13 @@ int datos_cuadro_json(const DatosCuadro *d, char *dst, size_t cap) {
     k_cad(&e, "fuente", d->fuente, sizeof d->fuente);
     k_cad(&e, "perfil", d->perfil, sizeof d->perfil);
     k_cad(&e, "estado_perfil", d->estado_perfil, sizeof d->estado_perfil);
-
+    // Percepción:
     k_ent(&e, "hay_z", d->hay_z);
     k_arr(&e, "z", d->z, 2);
     k_real(&e, "sigma", d->sigma);
     k_real(&e, "confianza", d->confianza);
     k_arr(&e, "ventana", d->ventana, 4);
-
+    // Estimación y supervisor:
     k_ent(&e, "ekf_activo", d->ekf_activo);
     k_ent(&e, "aceptada", d->aceptada);
     k_ent(&e, "dim_nis", d->dim_nis);
@@ -1500,7 +1444,7 @@ int datos_cuadro_json(const DatosCuadro *d, char *dst, size_t cap) {
     k_cad(&e, "modo_seg", d->modo_seg, sizeof d->modo_seg);
     k_arr(&e, "s_cert", d->s_cert, 2);
     k_real(&e, "edad_cert", d->edad_cert);
-
+    // Control (el horizonte es un arreglo de pares [u, v], solo los n_horizonte válidos):
     k_ent(&e, "estado_qp", d->estado_qp);
     k_ent(&e, "qp_iter", d->qp_iter);
     k_ent(&e, "n_horizonte", d->n_horizonte);
@@ -1510,24 +1454,24 @@ int datos_cuadro_json(const DatosCuadro *d, char *dst, size_t cap) {
     clave(&e, "horizonte");
     esc_txt(&e, "[");
     int nh = d->n_horizonte < 0 ? 0 : d->n_horizonte > DC_HORIZONTE ? DC_HORIZONTE : d->n_horizonte;
-    for (int i = 0; i < nh; i++) {
-        if (i) esc_txt(&e, ",");
+    for (int nodo = 0; nodo < nh; nodo++) {
+        if (nodo) esc_txt(&e, ",");
         esc_txt(&e, "[");
-        esc_real(&e, d->horizonte[i][0]);
+        esc_real(&e, d->horizonte[nodo][0]);
         esc_txt(&e, ",");
-        esc_real(&e, d->horizonte[i][1]);
+        esc_real(&e, d->horizonte[nodo][1]);
         esc_txt(&e, "]");
     }
     esc_txt(&e, "]");
     k_arr(&e, "s_obj", d->s_obj, 2);
     k_arr(&e, "centro", d->centro, 2);
-
+    // Comunicación y ESP32:
     k_ent(&e, "bytes_plan", d->bytes_plan);
     k_ent(&e, "banderas_esp32", d->banderas_esp32);
     k_ent(&e, "esp_ok", d->esp_ok);
     k_arr(&e, "esp_q", d->esp_q, 2);
     k_arr(&e, "esp_qd", d->esp_qd, 2);
-
+    // Costos:
     k_real(&e, "ms_percepcion", d->ms_percepcion);
     k_real(&e, "ms_ctl", d->ms_ctl);
     k_real(&e, "ms_plan", d->ms_plan);
@@ -1538,8 +1482,7 @@ int datos_cuadro_json(const DatosCuadro *d, char *dst, size_t cap) {
 }
 
 // ==========================================================================================
-// Datos desde la Torreta (antes registrar.c):
-// Version reducida de Cadena::registrar (ver dashboard.h).
+// 9. Datos desde la torreta:
 
 #include <math.h>
 
@@ -1547,13 +1490,15 @@ int datos_cuadro_json(const DatosCuadro *d, char *dst, size_t cap) {
 #error "DC_HORIZONTE (dashboard.h) tiene que ser MPC_HORIZONTE + 1"
 #endif
 
+// -------------------------------------------------------------
+// Llena d con lo que el dashboard muestra de la torreta, según el nivel (ver dashboard.h).
 void registrar_torreta(const Torreta *t, int nivel, int estado, int largo, double ahora, DatosCuadro *d)
 {
     const Geometria *g = &t->mpc.cfg.geo;
-    d->centro[0] = d->s_obj[0] = g->cu;
+    d->centro[0] = d->s_obj[0] = g->cu; // el objetivo es el centro de la imagen
     d->centro[1] = d->s_obj[1] = g->cv;
 
-    // ESP32: su ultimo reporte de estado, en todos los niveles.
+    // Siempre: el último reporte de estado de la ESP32.
     if (t->hist_n > 0) {
         const Estado *e = &t->hist[(t->hist_pos + TORRETA_HISTORIA - 1) % TORRETA_HISTORIA];
         d->esp_ok = ahora - t->t_llegada <= REGISTRAR_ESP_VIGENTE;
@@ -1572,30 +1517,30 @@ void registrar_torreta(const Torreta *t, int nivel, int estado, int largo, doubl
     d->hay_z = t->hay_z;
     d->aceptada = t->aceptada;
     d->nis = t->nis;
-    d->dim_nis = 2; // la medicion es el pixel
+    d->dim_nis = 2; // la medición es el píxel
     d->nis_ref = EKF_NIS_REF_2;
     d->chi2_puerta = EKF_CHI2_2;
     if (ekf->inicializado) {
         d->phi_k = ekf->phi_k;
         d->fallos_ekf = ekf->fallos;
-        // La puerta en la imagen, con la pose del instante de captura. Sin ninguna deteccion todavia
-        // no hay sigma: se dibuja solo con la incertidumbre del EKF.
+        // Umbral de aceptación en la imagen, con la pose del instante de captura. Sin ninguna
+        // detección todavía no hay sigma: se dibuja solo con la incertidumbre del EKF.
         const double sigma = isfinite(t->sigma_ultima) ? t->sigma_ultima : 0.0;
         if (!isfinite(t->t_m)
-            || !ekf_puerta_imagen(ekf, g, t->q_m, t->t_m, sigma, d->s_hat, d->S))
+            || !ekf_umbral_imagen(ekf, g, t->q_m, t->t_m, sigma, d->s_hat, d->S))
             d->s_hat[0] = d->s_hat[1] = d->S[0] = d->S[1] = d->S[2] = d->S[3] = NAN;
     }
-    // Supervisor: el modo y, fuera de SIGUIENDO, donde quedo la ultima certeza en la imagen.
-    static const char *const MODOS[] = {"sin_blanco", "siguiendo", "prediciendo", "volviendo"};
+    // Supervisor: el modo y, fuera de "siguiendo", dónde quedó la última certeza en la imagen.
+    static const char *const MODOS[] = {"sin_blanco", "siguiendo", "prediciendo", "volviendo", "en_cero"};
     const Seguimiento *seg = &t->seg;
     snprintf(d->modo_seg, sizeof d->modo_seg, "%s", MODOS[seg->modo]);
     if (seg->hay_cert && seg->modo != SEG_SIGUIENDO && isfinite(t->t_m)) {
         d->edad_cert = t->t_m - seg->t_cert;
-        if (geo_az(t->q_m, seg->psi_cert) > 0.0)
+        if (geo_az(t->q_m, seg->psi_cert) > 0.0) // delante de la cámara
             geo_h(g, t->q_m, seg->psi_cert, d->s_cert);
     }
 
-    // Nivel 3: el MPC. Si torreta_cuadro no llego a resolverlo, no hay plan de este cuadro.
+    // Nivel 3: el MPC. Si torreta_cuadro no llegó a resolverlo, no hay plan de este cuadro.
     if (nivel < 3)
         return;
     d->estado_qp = estado;
@@ -1607,10 +1552,10 @@ void registrar_torreta(const Torreta *t, int nivel, int estado, int largo, doubl
     d->qp_iter = m->qp_iter;
     d->ms_mpc = m->ms;
     d->ms_qp = m->ms_qp;
-    double r[MPC_HORIZONTE + 1][2];
+    double r[MPC_HORIZONTE + 1][2]; // rumbo relativo al centro
     d->n_horizonte = mpc_horizonte_rumbo(m, r);
-    for (int i = 0; i < d->n_horizonte; ++i) {
-        d->horizonte[i][0] = g->cu + r[i][0];
-        d->horizonte[i][1] = g->cv + r[i][1];
+    for (int nodo = 0; nodo < d->n_horizonte; ++nodo) {
+        d->horizonte[nodo][0] = g->cu + r[nodo][0];
+        d->horizonte[nodo][1] = g->cv + r[nodo][1];
     }
 }

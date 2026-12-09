@@ -1,5 +1,5 @@
 // main.cpp: programa "torreta" de la Raspberry. Version basica del modo vivo del proyecto anterior
-// (control/src/vivo), sobre pi/4_torreta/torreta.h: camara de la Pi -> detector cvproj -> EKF + MPC
+// (control/src/vivo), sobre pi/4_torreta/torreta.h: camara de la Pi -> detector (laser o avion) -> EKF + MPC
 // (torreta_cuadro) -> plan por la UART, con el dashboard.
 
 // Ideas clave:
@@ -24,6 +24,8 @@
 //
 // Orden del archivo: lector INI, variables globales, configuracion (cargar), clases (Camara,
 // LectorUart, Deteccion), funciones del dashboard y main (pasos 1 a 5, numerados en el codigo).
+#include "avion.h"
+#include "general.h"
 #include "detector.h"
 #include "publicador.hpp" // incluye dashboard.h, y este torreta.h
 
@@ -511,7 +513,7 @@ struct Config {
     ConfigSeguimiento seg;
     ParamsDashboard dash;
     int nivel = 0;
-    char perfil[8] = "laser"; // laser (detector cvproj); avion y general, por implementar
+    char perfil[8] = "laser"; // laser (detector cvproj), avion (avion.h) o general (general.h)
     char puerto[64] = "/dev/serial0";
     int ancho = 640, alto = 480;
     double fps = 50;
@@ -521,6 +523,8 @@ struct Config {
     double latencia_camara = 0;
     char cvproj[256] = "config/cvproj.txt";
     double sigma_px = 1.5;
+    ParametrosAvion avion;   // [avion], solo con perfil = avion
+    ParametrosGeneral kcf;   // [kcf], solo con perfil = general
     std::vector<std::pair<std::string, std::string>> ajustables; // clave y valor vigente, para /sistema
 };
 // -------------------------------------------------------------
@@ -603,14 +607,61 @@ bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Conf
     ini_leer_texto(&ini, "vivo.cvproj", c.cvproj, sizeof c.cvproj);
     ini_leer_double(&ini, "vivo.sigma_px", &c.sigma_px);
     ini_leer_texto(&ini, "vivo.perfil", c.perfil, sizeof c.perfil);
-    if (std::strcmp(c.perfil, "laser") != 0) {
-        const bool futuro = !std::strcmp(c.perfil, "avion") || !std::strcmp(c.perfil, "general");
-        std::fprintf(stderr, "torreta: vivo.perfil = %s %s\n", c.perfil,
-                     futuro ? "todavia no esta implementado (por ahora solo laser)" : "no existe (laser, avion o general)");
+    const bool es_avion = !std::strcmp(c.perfil, "avion");
+    const bool es_general = !std::strcmp(c.perfil, "general");
+    if (std::strcmp(c.perfil, "laser") != 0 && !es_avion && !es_general) {
+        std::fprintf(stderr, "torreta: vivo.perfil = %s no existe (laser, avion o general)\n", c.perfil);
         ok = false;
     }
 
-    // [seguimiento.<perfil>]: supervisor del EKF (docs/PREDICCION_PLAN.md). Solo se lee la
+    // [avion]: detector del perfil avion (pi/1_percepcion/avion.h). Con otro perfil no se lee.
+    if (es_avion) {
+        ParametrosAvion &a = c.avion;
+        ini_leer_int(&ini, "avion.tono_min", &a.tonoMin);
+        ini_leer_int(&ini, "avion.tono_max", &a.tonoMax);
+        ini_leer_int(&ini, "avion.saturacion_min", &a.saturacionMin);
+        ini_leer_int(&ini, "avion.brillo_min", &a.brilloMin);
+        ini_leer_double(&ini, "avion.area_min_milesimas", &a.areaMinMilesimas);
+        ini_leer_int(&ini, "avion.radio_min", &a.radioMin);
+        ini_leer_int(&ini, "avion.perdidos_max", &a.perdidosMax);
+        if (a.tonoMin < 0 || a.tonoMin > 179 || a.tonoMax < 0 || a.tonoMax > 179 || a.saturacionMin < 0
+            || a.saturacionMin > 255 || a.brilloMin < 0 || a.brilloMin > 255 || !(a.areaMinMilesimas > 0)
+            || a.radioMin <= 0 || a.perdidosMax < 1) {
+            std::fprintf(stderr, "torreta: avion: tono de 0 a 179, saturacion y brillo de 0 a 255,"
+                                 " area_min_milesimas > 0, radio_min > 0 y perdidos_max >= 1\n");
+            ok = false;
+        }
+    } else {
+        ini_ignorar_seccion(&ini, "avion");
+    }
+
+    // [kcf]: seguidor del perfil general (pi/1_percepcion/general.h). Con otro perfil no se lee.
+    if (es_general) {
+        ParametrosGeneral &g = c.kcf;
+        ini_leer_float(&ini, "kcf.interp_factor", &g.interpFactor);
+        ini_leer_float(&ini, "kcf.padding", &g.padding);
+        ini_leer_int(&ini, "kcf.template_size", &g.templateSize);
+        ini_leer_float(&ini, "kcf.scale_step", &g.scaleStep);
+        ini_leer_float(&ini, "kcf.psr_min", &g.psrMin);
+        ini_leer_float(&ini, "kcf.psr_caida", &g.psrCaida);
+        ini_leer_int(&ini, "kcf.perdidos_ampliar", &g.perdidosAmpliar);
+        ini_leer_int(&ini, "kcf.ventanas_por_cuadro", &g.ventanasPorCuadro);
+        ini_leer_float(&ini, "kcf.paso_frac", &g.pasoFrac);
+        ini_leer_float(&ini, "kcf.psr_reenganche", &g.psrReenganche);
+        if (!(g.interpFactor > 0 && g.interpFactor <= 1) || !(g.padding > 1) || g.templateSize < 16
+            || !(g.scaleStep >= 1) || !(g.psrMin > 0) || !(g.psrCaida >= 0 && g.psrCaida < 1)
+            || g.perdidosAmpliar < 1 || g.ventanasPorCuadro < 1 || !(g.pasoFrac > 0 && g.pasoFrac <= 1)
+            || !(g.psrReenganche >= 0 && g.psrReenganche <= 1)) {
+            std::fprintf(stderr, "torreta: kcf: interp_factor en (0, 1], padding > 1, template_size >= 16,"
+                                 " scale_step >= 1, psr_min > 0, psr_caida en [0, 1), perdidos_ampliar y"
+                                 " ventanas_por_cuadro >= 1, paso_frac en (0, 1] y psr_reenganche en [0, 1]\n");
+            ok = false;
+        }
+    } else {
+        ini_ignorar_seccion(&ini, "kcf");
+    }
+
+    // [seguimiento.<perfil>]: supervisor del EKF (seguimiento.h). Solo se lee la
     // seccion del perfil elegido; las de los otros perfiles quedan para cuando se elijan.
     c.seg = seguimiento_config_por_defecto();
     for (const char *p : {"laser", "avion", "general"}) {
@@ -623,13 +674,14 @@ bool cargar(const char *ruta, const std::vector<std::string> &asignaciones, Conf
         const std::string pre = std::string(sec) + ".";
         ini_leer_double(&ini, (pre + "t_prediccion").c_str(), &c.seg.t_prediccion);
         ini_leer_double(&ini, (pre + "deriva_max").c_str(), &c.seg.deriva_max);
+        ini_leer_double(&ini, (pre + "t_cero").c_str(), &c.seg.t_cero);
         ini_leer_int(&ini, (pre + "confirmar").c_str(), &c.seg.confirmar);
         ini_leer_double(&ini, (pre + "radio_confirmar").c_str(), &c.seg.radio_confirmar);
     }
     if (!(c.seg.t_prediccion >= 0.0) || !(c.seg.deriva_max > 0.0) || !(c.seg.radio_confirmar > 0.0)
-        || c.seg.confirmar < 2 || c.seg.confirmar > SEG_CONFIRMAR_MAX) {
-        std::fprintf(stderr, "torreta: seguimiento.%s: t_prediccion >= 0, deriva_max > 0, radio_confirmar > 0"
-                     " y confirmar de 2 a %d\n", c.perfil, SEG_CONFIRMAR_MAX);
+        || !(c.seg.t_cero > c.seg.t_prediccion) || c.seg.confirmar < 2 || c.seg.confirmar > SEG_CONFIRMAR_MAX) {
+        std::fprintf(stderr, "torreta: seguimiento.%s: t_prediccion >= 0, deriva_max > 0, radio_confirmar > 0,"
+                     " t_cero > t_prediccion y confirmar de 2 a %d\n", c.perfil, SEG_CONFIRMAR_MAX);
         ok = false;
     }
     if (c.nivel < 0 || c.nivel > 4) {
@@ -802,23 +854,41 @@ private:
     std::thread hilo_;
 };
 // -------------------------------------------------------------
-// Detector cvproj con sus parametros en config/cvproj.txt (se recargan si cambia el archivo). El
-// detector tambien ajusta la exposicion: ver exposicionPedida.
+// Detector del perfil elegido:
+//  - laser: cvproj, con sus parametros en config/cvproj.txt (se recargan si cambia el archivo).
+//    Usa la puerta del EKF y ajusta la exposicion (ver exposicionPedida).
+//  - avion: avion.h, con los parametros de [avion]. Sin puerta ni ajuste de exposicion.
+//  - general: general.h (KCF sobre el recuadro elegido en el dashboard), con los parametros de
+//    [kcf]. De la puerta del EKF usa solo el pixel predicho, para anclar la busqueda al perderse.
 class Deteccion {
 public:
-    // Lee los parametros (o crea el archivo con los valores por defecto) y prepara el detector.
-    Deteccion(const char *archivo, double fps, const Exposicion &inicial) : archivo_(archivo)
+    // Prepara el detector del perfil. Laser: lee los parametros (o crea el archivo con los valores
+    // por defecto).
+    Deteccion(const Config &c, const Exposicion &inicial)
+        : archivo_(c.cvproj),
+          perfil_(!std::strcmp(c.perfil, "avion") ? Perfil::Avion : !std::strcmp(c.perfil, "general") ? Perfil::General : Perfil::Laser)
     {
+        if (perfil_ == Perfil::Avion) {
+            avion_.fijarParametros(c.avion);
+            return;
+        }
+        if (perfil_ == Perfil::General) {
+            general_.fijarParametros(c.kcf);
+            std::snprintf(estado_, sizeof estado_, "%s", general_.textoEstado());
+            return;
+        }
         recargarSiCambio();
         if (mtime_ == 0) { // sin archivo: se crea con los valores por defecto
             gParametros.escribirArchivo(archivo_);
             recargarSiCambio();
         }
-        det_.iniciarCamara(fps, inicial);
+        det_.iniciarCamara(c.fps, inicial);
     }
-    // Detecta en el cuadro completo. Devuelve si hubo laser; z, confianza y caja del ganador.
+    // Detecta en el cuadro completo. Devuelve si hubo blanco; z, confianza y caja.
     bool procesar(const cv::Mat &bgr, double z[2], double &confianza, double caja[4])
     {
+        if (perfil_ == Perfil::Avion) return procesarAvion(bgr, z, caja);
+        if (perfil_ == Perfil::General) return procesarGeneral(bgr, z, confianza, caja);
         if (++desde_revision_ >= REVISAR_CVPROJ) {
             desde_revision_ = 0;
             recargarSiCambio();
@@ -839,13 +909,61 @@ public:
         std::snprintf(estado_, sizeof estado_, "LASER %.0f pts (%d)%s", g.puntaje, n, g.enPuerta ? " P" : "");
         return true;
     }
-    void dibujar(cv::Mat &img) const { det_.dibujar(img); }
-    void fijarPuerta(const double s[2], const double S[4], double chi2) { det_.fijarPuerta(s, S, chi2); }
+    // Candidatos del laser sobre el video (avion y general no dibujan: la pagina ya muestra su caja)
+    void dibujar(cv::Mat &img) const { if (perfil_ == Perfil::Laser) det_.dibujar(img); }
+    void fijarPuerta(const double s[2], const double S[4], double chi2)
+    {
+        if (perfil_ == Perfil::Laser) det_.fijarPuerta(s, S, chi2);
+        else if (perfil_ == Perfil::General) general_.fijarPrediccion((float)s[0], (float)s[1]);
+    }
     // true si el detector pide otra exposicion (hay que reiniciar la camara con e)
-    bool exposicionPedida(Exposicion &e) { return det_.exposicionPedida(e); }
+    bool exposicionPedida(Exposicion &e) { return perfil_ == Perfil::Laser && det_.exposicionPedida(e); }
+    // Recuadro pedido desde el dashboard (POST /seleccion): el blanco nuevo del perfil general. Con
+    // otro perfil se descarta.
+    void seleccionar(const int r[4], const cv::Mat &bgr)
+    {
+        if (perfil_ != Perfil::General) return;
+        if (general_.seleccionar(cv::Rect(r[0], r[1], r[2], r[3]), bgr))
+            std::printf("general: blanco nuevo %d %d %d %d\n", r[0], r[1], r[2], r[3]);
+        else
+            std::printf("general: recuadro ignorado (menos de 8 px por lado dentro del cuadro)\n");
+        std::snprintf(estado_, sizeof estado_, "%s", general_.textoEstado());
+    }
     const char *estado() const { return estado_; }
 
 private:
+    // Avion: z es el centroide y la caja, la de la mancha. Sin puntaje: la confianza queda sin dato.
+    bool procesarAvion(const cv::Mat &bgr, double z[2], double caja[4])
+    {
+        const DeteccionAvion a = avion_.procesar(bgr);
+        if (!a.hay) {
+            std::snprintf(estado_, sizeof estado_, "BUSCANDO (%d cand)", a.candidatos);
+            return false;
+        }
+        z[0] = a.x;
+        z[1] = a.y;
+        caja[0] = a.caja.x;
+        caja[1] = a.caja.y;
+        caja[2] = a.caja.width;
+        caja[3] = a.caja.height;
+        std::snprintf(estado_, sizeof estado_, "AVION (%d cand)", a.candidatos);
+        return true;
+    }
+    // General: z es el centro de la caja del KCF; confianza = PSR / 10 (10 es un pico "ideal").
+    bool procesarGeneral(const cv::Mat &bgr, double z[2], double &confianza, double caja[4])
+    {
+        const DeteccionGeneral g = general_.procesar(bgr);
+        std::snprintf(estado_, sizeof estado_, "%s", general_.textoEstado());
+        if (!g.hay) return false;
+        z[0] = g.x;
+        z[1] = g.y;
+        confianza = std::min(g.psr / 10.0, 1.0);
+        caja[0] = g.caja.x;
+        caja[1] = g.caja.y;
+        caja[2] = g.caja.width;
+        caja[3] = g.caja.height;
+        return true;
+    }
     // Relee el archivo de parametros si cambio su fecha de modificacion.
     void recargarSiCambio()
     {
@@ -857,8 +975,12 @@ private:
         gParametros.leerArchivo(archivo_);
         std::fprintf(stderr, "cvproj: parametros de %s\n", archivo_.c_str());
     }
+    enum class Perfil { Laser, Avion, General };
     std::string archivo_;
+    Perfil perfil_;
     DetectorLaser det_;
+    DetectorAvion avion_;
+    SeguidorGeneral general_;
     long long mtime_ = 0;
     int desde_revision_ = 0;
     char estado_[24] = "-";
@@ -991,7 +1113,7 @@ int main(int argc, char **argv)
     Exposicion exposicion;
     exposicion.shutter = cfg.shutter;
     exposicion.ganancia = cfg.ganancia;
-    Deteccion det(cfg.cvproj, cfg.fps, exposicion);
+    Deteccion det(cfg, exposicion);
     Camara cam;
     if (!cam.abrir(cfg.ancho, cfg.alto, cfg.fps, cfg.camara, exposicion)) {
         std::fprintf(stderr, "torreta: no se pudo lanzar rpicam-vid\n");
@@ -1084,11 +1206,16 @@ int main(int argc, char **argv)
         // laser (torreta_puerta), con la pose del instante de captura.
         double z[2] = {NAN, NAN};
         bool hay_z = false;
+        // Recuadro del dashboard (perfil general): se consume siempre; bajo el nivel 1 se descarta,
+        // para no iniciar el KCF despues con un cuadro viejo.
+        int sel[4];
+        const bool hay_sel = pub && pub->seleccionPedida(sel);
         if (nivel >= 1) {
             const double t0 = reloj_pc_ms();
             double s[2], S[4];
             if (nivel >= 2 && !parado && torreta_puerta(&tor, t_captura, cfg.sigma_px, s, S))
                 det.fijarPuerta(s, S, EKF_CHI2_2);
+            if (hay_sel) det.seleccionar(sel, bgr);
             double confianza = NAN, caja[4];
             hay_z = det.procesar(bgr, z, confianza, caja);
             d.ms_percepcion = reloj_pc_ms() - t0;

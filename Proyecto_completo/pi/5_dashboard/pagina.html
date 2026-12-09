@@ -1,6 +1,5 @@
 <!doctype html>
-<!-- dashboard_sencillo.pdf, seccion "La pagina" (y "Los pedidos de la pagina"). Un solo archivo,
-     sin dependencias externas; cmake/embeber.cmake lo mete en el programa y GET / lo sirve. -->
+<!-- La pagina del dashboard. Un solo archivo, sin dependencias externas; cmake/embeber.cmake lo mete en el programa y GET / lo sirve. -->
 <html lang="es">
 <head>
 <meta charset="utf-8">
@@ -156,6 +155,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   <div class="campo"><span>perfil</span><b id="b-perfil">-</b></div>
   <div class="campo" title="Latencia del plan (nivel 3+): desde el t_estado con que se calcula hasta que llega a la ESP32, p99 del ultimo minuto. La sugerida es la que va en mpc.latencia (parametros.ini)."><span>L p99</span><b id="l-p99">-</b><span>ms</span><span>sugerida</span><b id="l-sug">-</b><span>ms</span></div>
   <div class="campo"><span>fps</span><b id="b-fps">-</b></div>
+  <div class="campo" title="Modo del supervisor del EKF (nivel 2+): siguiendo (con detecciones), prediciendo (sigue la prediccion a ciegas), volviendo (espera en la ultima certeza), en cero (va a (0, 0)) o sin blanco"><span>blanco</span><b id="b-modo">-</b></div>
   <details class="capas" id="capas"><summary>Capas</summary><div class="menu" id="menu-capas"></div></details>
   <button id="parada" title="La Pi deja de enviar planes: la ESP32 frena sola al agotarse el plan vigente">PARADA</button>
   <span id="conexion" role="status">conectando...</span>
@@ -180,8 +180,8 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
         <dd>Ventana del seguidor: la zona donde se busca el blanco mientras está enganchado. Si desaparece, se está buscando en toda la imagen. Nivel 1+.</dd>
         <dt><i style="background:var(--ov-est)"></i>Punto y elipse</dt>
         <dd>Estimación ŝ del EKF: dónde el filtro cree que está el blanco. La elipse es la puerta chi²: una medición fuera de ella se rechaza como atípica. Nivel 2+.</dd>
-        <dt><i style="background:var(--ov-est)"></i>Anillo y texto del modo</dt>
-        <dd>Última certeza: dónde estaba el blanco la última vez que el EKF aceptó una detección, con el modo del supervisor y el tiempo sin certeza al lado. Abajo a la izquierda va siempre el modo: «siguiendo» (con detecciones), «prediciendo» (sigue la predicción del EKF, como mucho <code>seguimiento.&lt;perfil&gt;.t_prediccion</code> s y sin alejarse más de <code>deriva_max</code> del anillo) o «volviendo» (la torreta vuelve al anillo y espera). Nivel 2+.</dd>
+        <dt><i style="background:var(--ov-est)"></i>Anillo</dt>
+        <dd>Última certeza: dónde estaba el blanco la última vez que el EKF aceptó una detección; aparece cuando faltan detecciones. El modo del supervisor va en la barra («blanco»): «siguiendo» (con detecciones), «prediciendo» (sigue la predicción a ciegas, como mucho <code>seguimiento.&lt;perfil&gt;.t_prediccion</code> s y sin alejarse más de <code>deriva_max</code> del anillo), «volviendo» (vuelve al anillo y espera) o «en cero» (tras <code>t_cero</code> s sin certeza, va a (0, 0)). Nivel 2+.</dd>
         <dt><i style="background:var(--ov-hor)"></i>Línea con puntos</dt>
         <dd>Horizonte del MPC: la trayectoria que el controlador predice para el blanco en la imagen durante los próximos pasos. Apunta hacia donde se moverá; es aproximada (rumbo ≈ píxel). Nivel 3+.</dd>
       </dl>
@@ -353,7 +353,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     { id: "z", txt: "z y sigma", nivel: 1, color: "--ov-z", activa: true },
     { id: "ventana", txt: "ventana del seguidor", nivel: 1, color: "--ov-z", activa: true },
     { id: "est", txt: "s^ y puerta de S", nivel: 2, color: "--ov-est", activa: true },
-    { id: "cert", txt: "ultima certeza y modo", nivel: 2, color: "--ov-est", activa: true },
+    { id: "cert", txt: "ultima certeza", nivel: 2, color: "--ov-est", activa: true },
     { id: "hor", txt: "horizonte del MPC", nivel: 3, color: "--ov-hor", activa: true }
   ];
   function capaActiva(id) { return capas.some(function (c) { return c.id === id && c.activa; }); }
@@ -440,20 +440,11 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
       punto(m.s_hat[0], m.s_hat[1], 4, leerCss("--ov-est")); hechas.push("est");
     }
     if (capaActiva("cert") && m.modo_seg) {
-      // Supervisor del EKF: el modo (siempre, abajo a la izquierda) y, fuera de "siguiendo", el
-      // anillo de la ultima certeza con el modo y los s desde ella.
-      var cv = leerCss("--ov-est");
-      var texto = function (t, x, y) {
-        ctx.save(); ctx.font = "12px system-ui, sans-serif"; ctx.fillStyle = cv;
-        ctx.strokeStyle = "rgba(0,0,0,.7)"; ctx.lineWidth = 3;
-        ctx.strokeText(t, x, y); ctx.fillText(t, x, y); ctx.restore();
-      };
-      var et = m.modo_seg.replace("_", " ") + (fin(m.edad_cert) ? " " + m.edad_cert.toFixed(2) + " s" : "");
-      texto(et, 8, H - 10);
+      // Supervisor del EKF: fuera de "siguiendo", el anillo de la ultima certeza (el modo va en
+      // la barra, no sobre el video).
       if (par(m.s_cert)) {
         var anillo = new Path2D(); anillo.arc(m.s_cert[0], m.s_cert[1], 6, 0, 2 * Math.PI);
-        trazo(anillo, cv, 2, true);
-        texto(et, m.s_cert[0] + 9, m.s_cert[1] - 9);
+        trazo(anillo, leerCss("--ov-est"), 2, true);
       }
       hechas.push("cert");
     }
@@ -552,7 +543,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
 
   /* ---------- Estadisticas (cada 250 ms) ---------- */
   // Latencia del plan: p99 del ultimo minuto y la L sugerida (p99 redondeado hacia arriba al ms,
-  // docs/LATENCIA_VARIABLE.md 9.3); fps recibidos.
+  // la latencia a declarar); fps recibidos.
   function estadisticas() {
     if (document.hidden) return;
     var t = performance.now(), corte = t - VENTANA_L_MS;
@@ -574,6 +565,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
     if (!m) return;
     // La barra
     $("b-perfil").textContent = m.perfil || "-";
+    $("b-modo").textContent = m.modo_seg ? m.modo_seg.replace("_", " ") : "-";
     var sel = $("nivel");
     if (document.activeElement !== sel && !enviando) sel.value = String(Math.min(3, m.nivel | 0));
     $("candado").hidden = !m.bloqueado;
@@ -662,7 +654,6 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
   }
   function armarAjustes() {
     var f = $("form-ajustes"); f.innerHTML = "";
-    // avion y general: por implementar (el programa los rechaza y vuelve a laser).
     var opciones = { "vivo.perfil": ["laser", "avion", "general"], "vivo.nivel": ["0", "1", "2", "3"] };
     var nombre = { "vivo.perfil": "perfil", "vivo.nivel": "nivel de arranque" };
     Object.keys(sistema.ajustes).forEach(function (k) {
@@ -670,7 +661,7 @@ details.config summary { cursor: pointer; color: var(--s1); font-size: 12.5px; m
       var i = document.createElement("select"); i.id = "aj-" + k; i.dataset.clave = k;
       (opciones[k] || [sistema.ajustes[k]]).forEach(function (o) {
         var op = document.createElement("option"); op.value = o;
-        op.textContent = o + (o === "avion" || o === "general" ? " (por implementar)" : "");
+        op.textContent = o;
         i.appendChild(op);
       });
       i.value = sistema.ajustes[k];

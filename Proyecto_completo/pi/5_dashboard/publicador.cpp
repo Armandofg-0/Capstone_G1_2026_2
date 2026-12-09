@@ -1,5 +1,4 @@
-// publicador.cpp: puente entre el lazo de control y el servidor web (dashboard_sencillo.pdf,
-// seccion "El hilo del dashboard").
+// publicador.cpp: puente entre el lazo de control y el servidor web (el hilo del dashboard).
 
 // Ideas clave: el lazo no puede esperar a la red, asi que solo deja su ultimo cuadro en un
 // "triple buffer" (una caja compartida donde siempre queda lo mas reciente) y sigue. Un hilo

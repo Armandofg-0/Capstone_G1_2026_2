@@ -1,5 +1,4 @@
-// Supervisor del EKF (pi/2_estimacion/seguimiento.h) en lazo cerrado con el MPC
-// (docs/PREDICCION_PLAN.md).
+// Supervisor del EKF (pi/2_estimacion/seguimiento.h) en lazo cerrado con el MPC.
 //
 // Banco: cada cuadro (50 fps) la cámara ve el blanco con la pose actual de la torreta (1 px de
 // ruido, solo si cae dentro de la imagen), el supervisor decide la referencia y el MPC mueve una
@@ -8,7 +7,9 @@
 //  - ruido aislado (también tras una oclusión corta): la torreta no salta;
 //  - el blanco desaparece en movimiento: sigue la predicción, vuelve a la última posición con
 //    certeza y se queda ahí;
+//  - oclusión de 1 s de un blanco en movimiento: la torreta lo sigue a ciegas y lo retoma al salir;
 //  - el blanco reaparece mientras vuelve: lo retoma;
+//  - t_cero sin certeza: la torreta va a (0, 0) y lo retoma si reaparece;
 //  - el filtro solo arranca con detecciones que se confirman entre sí.
 #include <string.h>
 
@@ -179,7 +180,8 @@ static void desaparece_sigue_prediccion_y_vuelve(void)
     double ultima[2] = {0, 0.05}, t_ultima = 0.0;
     int modo_mal = 0, deriva_mal = 0;
     double pan_en_prediccion = -INFINITY;
-    for (int k = 0; k * Ts < 3.0; ++k) {
+    const double t_fin = t_perdida + b.cfg.t_prediccion + 2.0;
+    for (int k = 0; k * Ts < t_fin; ++k) {
         const double t = k * Ts;
         const double psi[2] = {-0.4 + v * t, 0.05};
         const int visible = t < t_perdida - 1e-9;
@@ -212,16 +214,53 @@ static void desaparece_sigue_prediccion_y_vuelve(void)
     mpc_liberar(&b.mpc);
 }
 // -------------------------------------------------------------
-// Como el anterior, pero con la torreta ya de vuelta el blanco reaparece quieto cerca (dentro de
+// Oclusión: el blanco cruza a 0,3 rad/s y pasa 1 s tapado (menos que t_prediccion). Durante la
+// oclusión la torreta sigue apuntando cerca de donde va el blanco (la predicción no se corta aunque
+// el EKF se reinicie), y al salir lo retoma en confirmar cuadros, ya centrado.
+static void oclusion_sigue_y_retoma(void)
+{
+    banco_iniciar(-0.5, 0.05);
+    const double Ts = b.p.Ts, t_tapa = 1.0, t_destapa = 2.0, v = 0.3;
+    CHECK(t_destapa - t_tapa < b.cfg.t_prediccion);
+    double peor_tapado = 0.0, peor_despues = 0.0;
+    int modo_mal = 0, cuadros_hasta_seguir = -1, n_visto = 0;
+    for (int k = 0; k * Ts < 3.0; ++k) {
+        const double t = k * Ts;
+        const double psi[2] = {-0.5 + v * t, 0.05};
+        const int tapado = t >= t_tapa - 1e-9 && t < t_destapa - 1e-9;
+        banco_cuadro(t, tapado ? NULL : psi, NULL);
+        if (tapado) {
+            modo_mal += b.seg.modo != SEG_PREDICIENDO;
+            if (t > t_tapa + 0.2) // la torreta arranca en el blanco: se mide pasado el primer tramo
+                peor_tapado = fmax(peor_tapado, dist(b.x, psi));
+        } else if (t >= t_destapa - 1e-9) {
+            ++n_visto;
+            if (cuadros_hasta_seguir < 0 && b.seg.modo == SEG_SIGUIENDO)
+                cuadros_hasta_seguir = n_visto;
+            if (t > t_destapa + 0.5)
+                peor_despues = fmax(peor_despues, dist(b.x, psi));
+        }
+    }
+    CHECK(modo_mal == 0);
+    CHECK(peor_tapado < 0.03);  // a ciegas, cerca del blanco (~15 px)
+    CHECK(cuadros_hasta_seguir > 0 && cuadros_hasta_seguir <= b.cfg.confirmar);
+    CHECK(peor_despues < 0.01); // y de nuevo sobre él
+    CHECK(b.sin_blanco == 0);
+    CHECK(b.fallos_qp == 0);
+    mpc_liberar(&b.mpc);
+}
+// -------------------------------------------------------------
+// Como desaparece_..., pero con la torreta ya de vuelta el blanco reaparece quieto cerca (dentro de
 // la imagen): en confirmar + 1 cuadros vuelve a SIGUIENDO y al final la torreta lo centra.
 static void reaparece_mientras_vuelve(void)
 {
     banco_iniciar(-0.4, 0.05);
-    const double Ts = b.p.Ts, t_perdida = 1.0, t_vuelve = 2.0, v = 1.0;
+    const double Ts = b.p.Ts, t_perdida = 1.0, v = 1.0;
+    const double t_vuelve = t_perdida + b.cfg.t_prediccion + 1.5;
     const double ultima[2] = {-0.4 + v * (t_perdida - Ts), 0.05};
     const double nuevo[2] = {ultima[0] + 0.06, ultima[1] - 0.03};
     int cuadros_hasta_seguir = -1, n_visto = 0;
-    for (int k = 0; k * Ts < 3.5; ++k) {
+    for (int k = 0; k * Ts < t_vuelve + 1.5; ++k) {
         const double t = k * Ts;
         if (t < t_perdida - 1e-9) {
             const double psi[2] = {-0.4 + v * t, 0.05};
@@ -239,6 +278,39 @@ static void reaparece_mientras_vuelve(void)
     CHECK(cuadros_hasta_seguir > 0 && cuadros_hasta_seguir <= b.cfg.confirmar + 1);
     CHECK(dist(b.x, nuevo) < 0.01);
     CHECK(b.sin_blanco == 0);
+    CHECK(b.fallos_qp == 0);
+    mpc_liberar(&b.mpc);
+}
+// -------------------------------------------------------------
+// Blanco quieto fuera del centro que desaparece. Hasta t_cero desde la última certeza la torreta
+// espera en ella; después va a (0, 0) (EN_CERO). Si el blanco reaparece en la imagen, lo retoma.
+static void sin_certeza_vuelve_a_cero(void)
+{
+    const double psi[2] = {0.3, 0.1};
+    banco_iniciar(psi[0], psi[1]);
+    const double Ts = b.p.Ts, t_perdida = 0.5;
+    const double t_cero = t_perdida - Ts + b.cfg.t_cero; // instante en que se cumple t_cero
+    int modo_mal = 0;
+    double peor_espera = 0.0;
+    int k = 0;
+    for (; k * Ts < t_cero + 2.0; ++k) {
+        const double t = k * Ts;
+        banco_cuadro(t, t < t_perdida - 1e-9 ? psi : NULL, NULL);
+        if (t > t_perdida + b.cfg.t_prediccion + 0.5 && t < t_cero - Ts)
+            peor_espera = fmax(peor_espera, dist(b.x, psi)), modo_mal += b.seg.modo != SEG_VOLVIENDO;
+        else if (t > t_cero + Ts)
+            modo_mal += b.seg.modo != SEG_EN_CERO;
+    }
+    CHECK(modo_mal == 0);
+    CHECK(peor_espera < 0.01);                  // esperó en la última certeza
+    CHECK(hypot(b.x[0], b.x[1]) < 0.01);        // y fue a (0, 0)
+    CHECK(hypot(b.x[2], b.x[3]) < 0.01);
+    CHECK(b.sin_blanco == 0);
+    const double nuevo[2] = {0.1, -0.05};       // reaparece dentro de la imagen
+    for (int i = 0; i < 75; ++i, ++k)
+        banco_cuadro(k * Ts, nuevo, NULL);
+    CHECK(b.seg.modo == SEG_SIGUIENDO);
+    CHECK(dist(b.x, nuevo) < 0.01);
     CHECK(b.fallos_qp == 0);
     mpc_liberar(&b.mpc);
 }
@@ -272,7 +344,9 @@ int main(void)
     PRUEBA(para_en_seco_y_se_reengancha);
     PRUEBA(ruido_aislado_no_hace_saltar);
     PRUEBA(desaparece_sigue_prediccion_y_vuelve);
+    PRUEBA(oclusion_sigue_y_retoma);
     PRUEBA(reaparece_mientras_vuelve);
+    PRUEBA(sin_certeza_vuelve_a_cero);
     PRUEBA(arranque_requiere_confirmacion);
     FIN_PRUEBAS();
 }

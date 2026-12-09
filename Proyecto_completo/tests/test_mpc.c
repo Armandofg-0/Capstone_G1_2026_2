@@ -782,7 +782,7 @@ static void cotas_blandas_exactas(void)
     }
 }
 //---------------------------------------------------------------------------
-// Latencia variable con sello de tiempo (docs/LATENCIA_VARIABLE.md): el actuador sigue la regla del
+// Latencia variable con sello de tiempo: el actuador sigue la regla del
 // contrato de mpc.h.
 
 // Doble integrador exacto durante dt con aceleracion u constante.

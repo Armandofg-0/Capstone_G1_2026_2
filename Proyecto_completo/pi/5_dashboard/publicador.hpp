@@ -1,10 +1,9 @@
 // publicador.hpp: puente entre el hilo del lazo (pi/main.cpp) y el servidor del dashboard. Es la
-// parte en C++ del dashboard; la parte en C esta en dashboard.h/.c (dashboard_sencillo.pdf, seccion
-// "El lazo deja el cuadro y sigue" (Publicador::publicar) y "El hilo del dashboard" (Publicador::bucle)).
+// parte en C++ del dashboard; la parte en C esta en dashboard.h/.c. El lazo deja el cuadro y sigue
+// (Publicador::publicar); el hilo del dashboard lo procesa a su ritmo (Publicador::bucle).
 
 // Ideas clave:
-// El codigo de esta carpeta se recomienda leerlo junto a dashboard_sencillo.pdf, que sigue este
-// orden:
+// El codigo de esta carpeta se lee en este orden:
 //
 //   Que es el dashboard                  -> este archivo; pi/main.cpp y config/torreta.service
 //   El lazo deja el cuadro y sigue       -> Publicador::publicar(), TripleBuffer (abajo)
@@ -23,7 +22,7 @@
 //   Los pedidos de la pagina             -> pedir_*() y servidor_*_pedida() (seccion "Servidor");
 //                                           los accesores de abajo (nivelPedido, accionPedida, ...)
 //
-// Notacion del pdf -> nombre en el codigo (campos de DatosCuadro, dashboard.h):
+// Notacion -> nombre en el codigo (campos de DatosCuadro, dashboard.h):
 //   z, sigma               -> z, sigma
 //   s_hat, S               -> s_hat, S (covarianza de la innovacion, por filas)
 //   NIS, su referencia     -> nis, nis_ref (chi^2 truncada: EKF_NIS_REF_2 = 1,91, _3 = 2,89)

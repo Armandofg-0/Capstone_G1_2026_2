@@ -1,6 +1,6 @@
 // Reloj de la ESP32 visto desde la Raspberry (pi/4_torreta/torreta.h).
 //
-// Reloj simulado (docs/LATENCIA_VARIABLE.md 4.5): la ESP32 adelanta 3,7 s y deriva 30 ppm respecto de la
+// Reloj simulado: la ESP32 adelanta 3,7 s y deriva 30 ppm respecto de la
 // Raspberry; reportes de estado a 50 Hz con retardo uniforme de 0,25 a 2,5 ms (la mitad de un RTT
 // de 0,5 a 5 ms).
 #include "prueba.h"

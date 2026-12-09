@@ -161,7 +161,8 @@ static void sin_deteccion_vuelve_sin_perder_el_blanco(void)
     CHECK(estado == 0 && tor.seg.modo == SEG_SIGUIENDO);
     estado = cuadro_con(NULL, &largo);
     CHECK(tor.seg.modo == SEG_PREDICIENDO);
-    for (int k = 0; k < 30; ++k) // 0,6 s, mas que t_prediccion
+    const int n_sin = (int)(tor.cfg_seg.t_prediccion / 0.02) + 10; // mas que t_prediccion
+    for (int k = 0; k < n_sin; ++k)
         sin_blanco += cuadro_con(NULL, &largo) == MPC_SIN_BLANCO;
     CHECK(sin_blanco == 0);
     CHECK(tor.seg.modo == SEG_VOLVIENDO);
@@ -179,6 +180,13 @@ static void sin_deteccion_vuelve_sin_perder_el_blanco(void)
     static char json[4096];
     CHECK(datos_cuadro_json(&d, json, sizeof json) > 0);
     CHECK(strstr(json, "\"modo_seg\":\"volviendo\"") != NULL);
+    // Pasado t_cero sin certeza, va a (0, 0): "en_cero", sin dar el blanco por perdido.
+    for (int k = 0; k < (int)(tor.cfg_seg.t_cero / 0.02); ++k)
+        estado = cuadro_con(NULL, &largo);
+    CHECK(tor.seg.modo == SEG_EN_CERO && estado != MPC_SIN_BLANCO);
+    datos_cuadro_vaciar(&d);
+    registrar_torreta(&tor, 2, estado, largo, ahora(), &d);
+    CHECK(strcmp(d.modo_seg, "en_cero") == 0);
     torreta_liberar(&tor);
 }
 

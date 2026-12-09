@@ -306,10 +306,7 @@ cv::Rect KCFTracker::update(const cv::Mat &image)
     // oclusiones: la escala absoluta del PSR depende de la
     // escena, del tamano del blanco y del contraste, asi que un umbral fijo o no salta
     // nunca o salta siempre.
-    const bool below_floor = _psr < psr_threshold;
-    const bool collapsed = psr_drop_ratio > 0.0f && _psr_ref_n >= kPsrWarmup &&
-                           _psr < psr_drop_ratio * _psr_ref;
-    _lost = below_floor || collapsed;
+    _lost = !aceptable(_psr);
 
     // Todavia no se ha confirmado nada, de modo que un blanco perdido deja la caja, la
     // escala y el modelo exactamente donde estaban. Eso mantiene la ventana de busqueda
@@ -343,6 +340,32 @@ cv::Rect KCFTracker::update(const cv::Mat &image)
     train(getFeatures(image, false), interp_factor);
 
     return cv::Rect(_roi);
+}
+// -----------------------------------------------------------------------
+// Piso absoluto, mas el criterio relativo (ver update()).
+bool KCFTracker::aceptable(float psr) const
+{
+    const bool below_floor = psr < psr_threshold;
+    const bool collapsed = psr_drop_ratio > 0.0f && _psr_ref_n >= kPsrWarmup &&
+                           psr < psr_drop_ratio * _psr_ref;
+    return !(below_floor || collapsed);
+}
+// -----------------------------------------------------------------------
+// Un detect() con la caja movida a c, que despues se devuelve a su lugar. Recordemos:
+// getFeatures() solo lee _roi (y reescribe _cells y _channels con los mismos valores),
+// asi que restaurar _roi deja el seguidor exactamente igual.
+float KCFTracker::probar(const cv::Mat &image, cv::Point2f c, cv::Point2f &p)
+{
+    const cv::Rect_<float> guardada = _roi;
+    _roi.x = c.x - _roi.width / 2.0f;
+    _roi.y = c.y - _roi.height / 2.0f;
+    const Response r = detect(getFeatures(image, false, 1.0f));
+    _roi = guardada;
+
+    // Igual que en update(): una celda son cell_size * _scale px de imagen.
+    p.x = c.x + r.shift.x * cell_size * _scale;
+    p.y = c.y + r.shift.y * cell_size * _scale;
+    return r.psr;
 }
 // -----------------------------------------------------------------------
 // El atajo del pdf (seccion "Parentesis: como se calcula el kernel"):

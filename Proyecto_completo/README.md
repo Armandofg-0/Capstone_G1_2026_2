@@ -14,7 +14,7 @@ cámara → 1_percepcion → 2_estimacion → 3_control → 4_torreta ═UART═
 | Carpeta | Qué hace |
 |---|---|
 | `pi/main.cpp` | El programa de la Raspberry: une 1 → 5 por cada cuadro, según el nivel (`vivo.nivel`) |
-| `pi/1_percepcion/` | Detector del láser (cvproj): píxel del blanco. Estado y pruebas: [docs/DETECTOR_LASER.md](docs/DETECTOR_LASER.md) |
+| `pi/1_percepcion/` | Un detector por perfil (láser, avión, general con KCF): píxel del blanco |
 | `pi/2_estimacion/` | EKF con modelo de Singer: dónde está el blanco y cómo se mueve |
 | `pi/3_control/` | MPC lineal (acados): aceleraciones de pan y tilt |
 | `pi/4_torreta/` | Reloj de la ESP32, UART y EKF → MPC → trama del plan |
@@ -22,7 +22,7 @@ cámara → 1_percepcion → 2_estimacion → 3_control → 4_torreta ═UART═
 | `pi/geometria/` | Proyección cámara-torreta (la usan 2 y 3) |
 | `esp32/` | Firmware (PlatformIO): ejecuta los planes y reporta el estado |
 | `config/` | `parametros.ini` (todo lo ajustable), `cvproj.txt` y el servicio de systemd |
-| `docs/` | [DISENO.md](docs/DISENO.md) (modelo, interfaz, calibración), [LATENCIA_VARIABLE.md](docs/LATENCIA_VARIABLE.md) y el dashboard |
+| `LOG.md` | Único registro de aprendizajes, compromisos e ideas pendientes |
 | `tests/` | Pruebas |
 
 Las carpetas `codegen/` tienen código generado (no se edita a mano) y el script que lo genera.
